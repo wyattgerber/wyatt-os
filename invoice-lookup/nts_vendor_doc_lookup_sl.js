@@ -903,14 +903,16 @@ background:var(--bg-1);transition:border-color 150ms cubic-bezier(0,0,.2,1),back
 /* AP / TMT / Both choice: a field box labelled "Invoices" in the search row, before the Search
    button; a page without a search box shows the same small buttons at the right of the tab bar. */
 .nb-groupsel{margin-left:auto;display:flex;align-items:center;gap:10px;padding:6px 0}
-.nb-searchrow .nb-groupbox{flex:none}
-.nb-chips{display:flex;gap:2px;margin-left:-6px}
-.nb-groupsel .nb-chips{margin-left:0}
-.nb-chip{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:2px;font-family:var(--font-body);font-weight:400;
-font-size:15px;line-height:1;color:var(--fg-2);text-decoration:none;
+.nb-searchrow .nb-groupbox{flex:none;padding-top:6px;padding-bottom:6px}
+/* The choices sit in one bordered track with its own background, so they read as a single switch;
+   the one in effect is filled (as in the Light / Dark switch in Settings). */
+.nb-chips{display:inline-flex;align-self:flex-start;gap:2px;padding:2px;border:1px solid var(--border-control);border-radius:4px;background:var(--bg-2)}
+.nb-chip{display:inline-flex;align-items:center;justify-content:center;min-width:44px;height:22px;padding:0 10px;border-radius:2px;
+font-family:var(--font-display);font-weight:400;font-size:13px;line-height:1;letter-spacing:.06em;text-transform:uppercase;
+color:var(--fg-2);text-decoration:none;cursor:pointer;
 transition:background-color 150ms cubic-bezier(0,0,.2,1),color 150ms cubic-bezier(0,0,.2,1)}
 .nb-chip:hover{background:var(--bg-3);color:var(--fg-1);text-decoration:none}
-.nb-chip.is-active{background:var(--fg-1);color:var(--bg-1);font-weight:700}
+.nb-chip.is-active,.nb-chip.is-active:hover{background:var(--fg-1);color:var(--bg-1);font-weight:700}
 .nb-chip:focus-visible{outline:2px solid var(--nb-red);outline-offset:1px}
 .nb-groupone{font-weight:400;font-size:16px;line-height:1.4;color:var(--fg-1)}
 .nb-groupsel__label{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--fg-3)}
