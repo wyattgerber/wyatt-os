@@ -379,8 +379,8 @@ function (search, file, record, query, runtime, format, crypto, encode, log, url
     // PDF VIEWER AND NOTES
     //
     // A PDF dropped on the Upload invoices tab, or on an invoice row of the Missing documents
-    // tab, opens in a viewer so the person can read it and add notes on it: pen, highlight and
-    // typed text, with eraser and undo. When the PDF is uploaded or attached the notes are
+    // tab, opens in a viewer so the person can read it and add notes on it: yellow highlights and
+    // red typed text, which can be moved, changed, erased and undone. When the PDF is uploaded or attached the notes are
     // written into the PDF itself, so the file that lands on the bill is the marked-up one. A
     // PDF with no notes is sent exactly as it was dropped (byte for byte).
     //
@@ -400,6 +400,11 @@ function (search, file, record, query, runtime, format, crypto, encode, log, url
         pdfworker: 'SuiteScripts/AP Invoice Lookup/lib/pdf.worker.min.js',
         pdflib:    'SuiteScripts/AP Invoice Lookup/lib/pdf-lib.min.js'
     };
+
+    // Note colors, the same for everyone: typed notes are always this red, highlights always this
+    // yellow (6-digit hex, e.g. '#ee3124'). There is no pen and no color choice in the viewer.
+    var PDF_NOTE_TEXT_COLOR = '#ee3124';
+    var PDF_NOTE_HIGHLIGHT_COLOR = '#ffd400';
 
     // true  = the viewer opens by itself when PDFs are dropped or chosen
     // false = it opens only from a file's View button (Upload tab); a PDF dropped on an invoice
@@ -965,10 +970,7 @@ letter-spacing:.06em;text-transform:uppercase;transition:background-color 150ms 
 .nb-tool:hover{background:var(--bg-3);color:var(--fg-1)}
 .nb-tool[aria-pressed="true"]{background:var(--fg-1);color:var(--bg-1);font-weight:700}
 .nb-tool:disabled{opacity:.4;cursor:not-allowed;background:transparent;color:var(--fg-2)}
-.nb-tool:focus-visible,.nb-swatch:focus-visible{outline:2px solid var(--nb-red);outline-offset:2px}
-.nb-swatch{width:24px;height:24px;margin:0 3px;padding:0;border:2px solid var(--border-subtle);border-radius:50%;cursor:pointer}
-.nb-swatch[aria-pressed="true"]{box-shadow:0 0 0 2px var(--card-bg),0 0 0 4px var(--fg-1)}
-.nb-swatch:disabled{opacity:.4;cursor:not-allowed}
+.nb-tool:focus-visible{outline:2px solid var(--nb-red);outline-offset:2px}
 .nb-zoomval{min-width:52px;text-align:center;font-size:13px;color:var(--fg-2);font-variant-numeric:tabular-nums}
 .nb-pdfmsg{padding:8px 20px;font-size:14px;font-weight:400;background:var(--info-bg);color:var(--info-fg)}
 .nb-pdfmsg.is-error{background:transparent;color:var(--accent-text);font-weight:700;border-bottom:1px solid var(--border-subtle)}
@@ -978,7 +980,7 @@ letter-spacing:.06em;text-transform:uppercase;transition:background-color 150ms 
 .nb-pdfpage{position:relative;flex:none;background:#fff;box-shadow:0 2px 10px rgba(0,0,8,.4)}
 .nb-pdfpage canvas{position:absolute;left:0;top:0}
 .nb-pdfpages[data-tool="view"] .nb-pdfov{touch-action:pan-x pan-y}
-.nb-pdfpages[data-tool="pen"] .nb-pdfov,.nb-pdfpages[data-tool="hl"] .nb-pdfov{cursor:crosshair;touch-action:none}
+.nb-pdfpages[data-tool="hl"] .nb-pdfov{cursor:crosshair;touch-action:none}
 .nb-pdfpages[data-tool="text"] .nb-pdfov{cursor:text;touch-action:none}
 .nb-pdfpages[data-tool="erase"] .nb-pdfov{cursor:cell;touch-action:none}
 .nb-pdftext{position:absolute;z-index:3;margin:0;padding:0;border:1px dashed #1e5a78;outline:0;background:rgba(255,255,255,.9);
@@ -1265,7 +1267,6 @@ document.addEventListener("keydown",function(e){
     // Lucide icons for the PDF viewer's toolbar.
     var PDF_ICONS = {
         pointer: smallIcon('<path d="m3 3 7.07 16.97 2.51-7.39 7.39-2.51L3 3z"/><path d="m13 13 6 6"/>'),
-        pen:     smallIcon('<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>'),
         hl:      smallIcon('<path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>'),
         text:    smallIcon('<polyline points="4 7 4 4 20 4 20 7"/><line x1="9" x2="15" y1="20" y2="20"/><line x1="12" x2="12" y1="4" y2="20"/>'),
         erase:   smallIcon('<path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/>'),
@@ -1277,18 +1278,25 @@ document.addEventListener("keydown",function(e){
         next:    smallIcon('<path d="m9 18 6-6-6-6"/>')
     };
 
+    /** A 6-digit hex color, or the fallback when the constant is not one. */
+    function hexColor(v, fallback) {
+        return /^#[0-9a-f]{6}$/i.test(String(v || '')) ? String(v).toLowerCase() : fallback;
+    }
+
     /** Settings for PDFVIEW_JS: where the libraries are served from and which of them are set up. */
     function pdfViewConfig() {
         return 'var PDFV_CFG=' + JSON.stringify({
             base: self(),
             libs: { pdfjs: !!PDF_TOOL_FILES.pdfjs, pdfworker: !!PDF_TOOL_FILES.pdfworker, pdflib: !!PDF_TOOL_FILES.pdflib },
             auto: !!PREVIEW_ON_DROP,
+            textColor: hexColor(PDF_NOTE_TEXT_COLOR, '#ee3124'),
+            hlColor: hexColor(PDF_NOTE_HIGHLIGHT_COLOR, '#ffd400'),
             icons: PDF_ICONS
         }) + ';';
     }
 
     /**
-     * The PDF viewer with notes (see PDF VIEWER AND NOTES). Defines window.NbPdf:
+     * The PDF viewer with notes (see PDF VIEWER AND NOTES): highlight, typed text, erase, move, undo. Defines window.NbPdf:
      *   NbPdf.open(opts) -> Promise of { action: 'ok'|'cancel'|'prev'|'next', marks, order?, unit?, file? }
      *     opts: file, overline, title, sub, okLabel, cancelLabel, keepOnCancel, bake (write the notes
      *           into the PDF when OK is pressed and return it as file), fields {order, unit, units,
@@ -1300,12 +1308,12 @@ document.addEventListener("keydown",function(e){
 (function(){
 var C=window.PDFV_CFG||{};
 var NL=String.fromCharCode(10);
-var COLORS=[{c:"#ee3124",n:"Red"},{c:"#1d4ed8",n:"Blue"},{c:"#000008",n:"Black"}];
-var HL="#ffd400",HL_ALPHA=0.35,PEN_W=2,TEXT_PT=12,BL=0.94,LH=1.2,MAX_PAGES=60;
+var TEXT_COLOR=C.textColor||"#ee3124",HL=C.hlColor||"#ffd400";   // PDF_NOTE_TEXT_COLOR / PDF_NOTE_HIGHLIGHT_COLOR
+var HL_ALPHA=0.35,TEXT_PT=12,BL=0.94,LH=1.2,MAX_PAGES=60;
 var ZOOMS=[0.5,0.75,1,1.25,1.5,2,2.5,3];
 // Characters the PDF's built-in Helvetica can write (WinAnsi) beyond plain Latin-1.
 var WINANSI=[0x20AC,0x201A,0x0192,0x201E,0x2026,0x2020,0x2021,0x02C6,0x2030,0x0160,0x2039,0x0152,0x017D,0x2018,0x2019,0x201C,0x201D,0x2022,0x2013,0x2014,0x02DC,0x2122,0x0161,0x203A,0x0153,0x017E,0x0178];
-var P={tool:"view",color:COLORS[0].c,zoom:1};   // the person's choices, kept between PDFs
+var P={tool:"view",zoom:1};   // the person's choices, kept between PDFs
 var S=null,D=null,drag=null;
 function esc(x){return String(x==null?"":x).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");}
 function icon(k){return (C.icons&&C.icons[k])||"";}
@@ -1355,8 +1363,6 @@ function build(){
   if(D)return D;
   var d=document.createElement("dialog");
   d.className="nb-pdfdlg";d.setAttribute("aria-labelledby","nbPdfTitle");
-  var sw="";
-  COLORS.forEach(function(o){sw+='<button type="button" class="nb-swatch" data-color="'+o.c+'" style="background:'+o.c+'" aria-pressed="false" aria-label="'+o.n+'" title="'+o.n+' (pen and text)"></button>';});
   d.innerHTML='<div class="nb-pdfhead">'
     +'<div class="nb-pdftitles"><div class="nb-overline" data-r="over"></div><div class="nb-pdftitle" id="nbPdfTitle" data-r="title"></div><div class="nb-pdfsub" data-r="sub"></div></div>'
     +'<div class="nb-pdffields" data-r="fields" hidden>'
@@ -1368,10 +1374,9 @@ function build(){
     +'<button type="button" class="nb-btn nb-btn--primary" data-a="ok" data-r="ok">Done</button></div>'
     +'</div>'
     +'<div class="nb-pdftools" role="toolbar" aria-label="Notes" data-r="tools">'
-    +'<div class="nb-toolgrp">'+tool("view","Select","pointer","Scroll and read. Drag a note to move it; double-click a typed note to change it.")+tool("pen","Pen","pen","Draw on the page")
+    +'<div class="nb-toolgrp">'+tool("view","Select","pointer","Scroll and read. Drag a note to move it; double-click a typed note to change it.")
     +tool("hl","Highlight","hl","Drag across what to highlight")+tool("text","Text","text","Click where the note goes and type. Enter finishes, Shift+Enter starts a new line.")
     +tool("erase","Erase","erase","Click or drag over a note to remove it")+'</div>'
-    +'<div class="nb-toolgrp" role="group" aria-label="Note color">'+sw+'</div>'
     +'<div class="nb-toolgrp">'+btn("undo","Undo","undo","Undo (Ctrl+Z)")+btn("clear","Clear notes","trash","Remove every note on this PDF")+'</div>'
     +'<div class="nb-toolgrp nb-toolgrp--end">'+btn("zout","","minus","Zoom out")+'<span class="nb-zoomval" data-r="zoom">100%</span>'+btn("zin","","plus","Zoom in")+'</div>'
     +'</div>'
@@ -1386,10 +1391,9 @@ function build(){
 function msg(t,bad){D.msg.textContent=t||"";D.msg.className="nb-pdfmsg"+(bad?" is-error":"");}
 function markButtons(){
   Array.prototype.forEach.call(D.tools.querySelectorAll("[data-tool]"),function(b){b.setAttribute("aria-pressed",b.getAttribute("data-tool")===P.tool?"true":"false");});
-  Array.prototype.forEach.call(D.tools.querySelectorAll("[data-color]"),function(b){b.setAttribute("aria-pressed",b.getAttribute("data-color")===P.color?"true":"false");});
   D.pages.setAttribute("data-tool",S&&S.canMark?P.tool:"view");
   var can=!!(S&&S.canMark);
-  Array.prototype.forEach.call(D.tools.querySelectorAll("[data-tool],[data-color]"),function(b){b.disabled=!can;});
+  Array.prototype.forEach.call(D.tools.querySelectorAll("[data-tool]"),function(b){b.disabled=!can;});
   D.tools.querySelector('[data-a="undo"]').disabled=!can||!S.hist.length;
   D.tools.querySelector('[data-a="clear"]').disabled=!can||!S.marks.length;
   var zoomable=!!(S&&S.doc);
@@ -1398,7 +1402,6 @@ function markButtons(){
   D.zoom.textContent=Math.round(P.zoom*100)+"%";
 }
 function setTool(k){if(S&&S.edit)commitText();P.tool=k;markButtons();}
-function setColor(c){P.color=c;if(S&&S.edit)S.edit.ta.style.color=c;markButtons();}
 
 // ---- open / close ----
 function open(o){
@@ -1556,11 +1559,6 @@ function drawOne(c,pp,m){
     var a=V(pp,m.a),b=V(pp,m.b);
     c.globalAlpha=HL_ALPHA;c.fillStyle=m.c;
     c.fillRect(Math.min(a[0],b[0]),Math.min(a[1],b[1]),Math.abs(a[0]-b[0]),Math.abs(a[1]-b[1]));
-  }else if(m.t==="pen"){
-    c.strokeStyle=m.c;c.lineWidth=m.w*s;c.lineCap="round";c.lineJoin="round";c.beginPath();
-    m.pts.forEach(function(pt,k){var v=V(pp,pt);if(k)c.lineTo(v[0],v[1]);else c.moveTo(v[0],v[1]);});
-    if(m.pts.length===1){var v0=V(pp,m.pts[0]);c.lineTo(v0[0]+0.01,v0[1]);}
-    c.stroke();
   }else if(m.t==="text"){
     c.fillStyle=m.c;c.font=(m.s*s)+"px Helvetica, Arial, sans-serif";c.textBaseline="alphabetic";
     m.lines.forEach(function(l){var v=V(pp,[l.x,l.y]);c.fillText(l.s,v[0],v[1]);});
@@ -1573,28 +1571,17 @@ function drawMarks(pp,extra){
   c.clearRect(0,0,pp.vp.width,pp.vp.height);
   var list=S.marks.filter(function(m){return m.p===pp.i;});
   if(extra&&extra.p===pp.i)list=list.concat([extra]);
-  // Highlights go under the pen and text, here and in the saved PDF.
+  // Highlights go under the text, here and in the saved PDF.
   list.filter(isHl).concat(list.filter(notHl)).forEach(function(m){drawOne(c,pp,m);});
 }
 function redrawAll(){if(S)S.pages.forEach(function(pp){drawMarks(pp);});}
 function changed(){if(S){S.dirty=true;markButtons();}}
 function remember(){S.hist.push(S.marks.slice());if(S.hist.length>200)S.hist.shift();}
-function segDist(px,py,a,b){
-  var dx=b[0]-a[0],dy=b[1]-a[1],l=dx*dx+dy*dy,t=l?((px-a[0])*dx+(py-a[1])*dy)/l:0;
-  t=Math.max(0,Math.min(1,t));
-  var x=a[0]+t*dx-px,y=a[1]+t*dy-py;return Math.sqrt(x*x+y*y);
-}
 function hit(pp,m,x,y){
   var s=pp.vp.scale,tol=6;
   if(m.t==="hl"){
     var a=V(pp,m.a),b=V(pp,m.b);
     return x>=Math.min(a[0],b[0])-tol&&x<=Math.max(a[0],b[0])+tol&&y>=Math.min(a[1],b[1])-tol&&y<=Math.max(a[1],b[1])+tol;
-  }
-  if(m.t==="pen"){
-    var r=m.w*s/2+tol,v=m.pts.map(function(pt){return V(pp,pt);});
-    if(v.length===1)return segDist(x,y,v[0],v[0])<=r;
-    for(var k=1;k<v.length;k++)if(segDist(x,y,v[k-1],v[k])<=r)return true;
-    return false;
   }
   if(m.t==="text"){
     var c=pp.ov.getContext("2d"),fs=m.s*s;
@@ -1607,7 +1594,7 @@ function hit(pp,m,x,y){
   }
   return false;
 }
-/** Index of the top-most note under (x,y) on this page, or -1. Pen and text are drawn over highlights. */
+/** Index of the top-most note under (x,y) on this page, or -1. Text is drawn over highlights. */
 function topHit(pp,x,y){
   var order=S.marks.map(function(m,i){return i;}).filter(function(i){return S.marks[i].p===pp.i;});
   order=order.filter(function(i){return notHl(S.marks[i]);}).reverse().concat(order.filter(function(i){return isHl(S.marks[i]);}).reverse());
@@ -1622,8 +1609,7 @@ function eraseAt(pp,x,y){
 /** A copy of a note moved by (dx,dy) in page units. */
 function shifted(m,dx,dy){
   var c=JSON.parse(JSON.stringify(m));
-  if(c.t==="pen")c.pts=c.pts.map(function(p){return [rnd(p[0]+dx),rnd(p[1]+dy)];});
-  else if(c.t==="hl"){c.a=[rnd(c.a[0]+dx),rnd(c.a[1]+dy)];c.b=[rnd(c.b[0]+dx),rnd(c.b[1]+dy)];}
+  if(c.t==="hl"){c.a=[rnd(c.a[0]+dx),rnd(c.a[1]+dy)];c.b=[rnd(c.b[0]+dx),rnd(c.b[1]+dy)];}
   else if(c.t==="text")c.lines.forEach(function(l){l.x=rnd(l.x+dx);l.y=rnd(l.y+dy);});
   return c;
 }
@@ -1634,7 +1620,7 @@ function editTextAt(pp,x,y){
   var m=S.marks[i],fs=m.s*pp.vp.scale,v=V(pp,[m.lines[0].x,m.lines[0].y]);
   remember();
   S.marks.splice(i,1);drawMarks(pp);
-  startText(pp,v[0],v[1]-BL*fs,{value:m.lines.map(function(l){return l.s;}).join(NL),color:m.c,orig:m,idx:i});
+  startText(pp,v[0],v[1]-BL*fs,{value:m.lines.map(function(l){return l.s;}).join(NL),orig:m,idx:i});
 }
 function pointAt(pp,e){var r=pp.ov.getBoundingClientRect();return [e.clientX-r.left,e.clientY-r.top];}
 
@@ -1644,7 +1630,7 @@ function startText(pp,x,y,again){
   var fs=TEXT_PT*pp.vp.scale;
   var ta=document.createElement("textarea");
   ta.className="nb-pdftext";ta.rows=1;ta.setAttribute("aria-label","Note text");ta.spellcheck=true;
-  ta.style.left=(x-1)+"px";ta.style.top=(y-1)+"px";ta.style.fontSize=fs+"px";ta.style.color=again?again.color:P.color;
+  ta.style.left=(x-1)+"px";ta.style.top=(y-1)+"px";ta.style.fontSize=fs+"px";ta.style.color=TEXT_COLOR;
   ta.style.height=Math.ceil(fs*LH+2)+"px";ta.style.width="140px";
   if(again)ta.value=again.value;
   pp.wrap.appendChild(ta);
@@ -1669,7 +1655,7 @@ function cancelText(){
 }
 function commitText(){
   var e=S&&S.edit;if(!e)return;S.edit=null;
-  var color=e.again?e.again.color:P.color,raw=e.ta.value;
+  var color=TEXT_COLOR,raw=e.ta.value;
   if(e.ta.parentNode)e.ta.parentNode.removeChild(e.ta);
   var lines=raw.split(NL).map(cleanLine);
   while(lines.length&&!lines[lines.length-1].trim())lines.pop();
@@ -1702,13 +1688,6 @@ function bake(file,marks){
           var c=hex(m.c),col=L.rgb(c[0],c[1],c[2]);
           if(m.t==="hl"){
             pg.drawRectangle({x:Math.min(m.a[0],m.b[0]),y:Math.min(m.a[1],m.b[1]),width:Math.abs(m.a[0]-m.b[0]),height:Math.abs(m.a[1]-m.b[1]),color:col,opacity:HL_ALPHA,borderWidth:0});
-          }else if(m.t==="pen"){
-            var ops=[L.pushGraphicsState(),L.setStrokingRgbColor(c[0],c[1],c[2]),L.setLineWidth(m.w),
-              L.setLineCap(L.LineCapStyle.Round),L.setLineJoin(L.LineJoinStyle.Round),L.moveTo(m.pts[0][0],m.pts[0][1])];
-            if(m.pts.length===1)ops.push(L.lineTo(m.pts[0][0]+0.01,m.pts[0][1]));
-            for(var k=1;k<m.pts.length;k++)ops.push(L.lineTo(m.pts[k][0],m.pts[k][1]));
-            ops.push(L.stroke(),L.popGraphicsState());
-            pg.pushOperators.apply(pg,ops);
           }else if(m.t==="text"){
             m.lines.forEach(function(l){if(l.s)pg.drawText(l.s,{x:l.x,y:l.y,size:m.s,font:font,color:col,rotate:L.degrees(m.ang)});});
           }
@@ -1729,7 +1708,6 @@ function wire(){
     if(!b||b.disabled||!S)return;
     var a=b.getAttribute("data-a");
     if(b.hasAttribute("data-tool"))setTool(b.getAttribute("data-tool"));
-    else if(b.hasAttribute("data-color"))setColor(b.getAttribute("data-color"));
     else if(a==="ok"||a==="cancel"||a==="prev"||a==="next")finish(a);
     else if(a==="undo")undo();
     else if(a==="clear"){
@@ -1785,8 +1763,7 @@ function wire(){
     if(P.tool==="text"){startText(pp,x,y);return;}
     if(S.edit)commitText();
     if(t.setPointerCapture)try{t.setPointerCapture(e.pointerId);}catch(er){}
-    if(P.tool==="pen")drag={pp:pp,m:{t:"pen",p:pp.i,c:P.color,w:PEN_W,pts:[Q(pp,x,y)]}};
-    else if(P.tool==="hl")drag={pp:pp,x0:x,y0:y,m:{t:"hl",p:pp.i,c:HL,a:Q(pp,x,y),b:Q(pp,x,y)}};
+    if(P.tool==="hl")drag={pp:pp,x0:x,y0:y,m:{t:"hl",p:pp.i,c:HL,a:Q(pp,x,y),b:Q(pp,x,y)}};
     else if(P.tool==="erase"){drag={pp:pp,erase:true,before:S.marks.slice()};eraseAt(pp,x,y);}
     if(drag&&drag.m)drawMarks(pp,drag.m);
   });
@@ -1809,10 +1786,7 @@ function wire(){
       drawMarks(pp);
       return;
     }
-    if(drag.m&&drag.m.t==="pen"){
-      var q=Q(pp,x,y),last=drag.m.pts[drag.m.pts.length-1];
-      if(Math.abs(q[0]-last[0])+Math.abs(q[1]-last[1])>=0.5){drag.m.pts.push(q);drawMarks(pp,drag.m);}
-    }else if(drag.m&&drag.m.t==="hl"){
+    if(drag.m&&drag.m.t==="hl"){
       drag.x1=x;drag.y1=y;drag.m.b=Q(pp,x,y);drawMarks(pp,drag.m);
     }else if(drag.erase)eraseAt(pp,x,y);
   });
@@ -1825,7 +1799,7 @@ function wire(){
       return;
     }
     if(d.m){
-      var keep=d.m.t==="pen"||(d.x1!==undefined&&Math.abs(d.x1-d.x0)>=4&&Math.abs(d.y1-d.y0)>=4);
+      var keep=(d.x1!==undefined&&Math.abs(d.x1-d.x0)>=4&&Math.abs(d.y1-d.y0)>=4);
       if(keep){remember();S.marks.push(d.m);changed();}
       drawMarks(d.pp);
     }else if(d.erase&&S.marks.length!==d.before.length){

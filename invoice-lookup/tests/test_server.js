@@ -95,7 +95,8 @@ function togglePlacement(html) {
     check('config libs all on', c.libs.pdfjs && c.libs.pdfworker && c.libs.pdflib);
     check('config auto on', c.auto === true);
     check('config base is self()', c.base === '?script=101&deploy=1');
-    check('config icons', Object.keys(c.icons).length === 11);
+    check('config icons (no pen)', Object.keys(c.icons).length === 10 && !c.icons.pen);
+    check('config note colors', c.textColor === '#ee3124' && c.hlColor === '#ffd400');
   }
   scripts(html).forEach((s, i) => check('missing tab script ' + i + ' compiles', !compiles(s), compiles(s)));
 }
@@ -196,6 +197,12 @@ function togglePlacement(html) {
   check('preview off: auto false', /"auto":false/.test(html));
   const up = request(m, e, { tab: 'upload' }).body;
   check('preview off: no upload help line', up.indexOf('Each PDF opens') < 0);
+}
+
+{
+  const { e, m } = load1({}, s => s.replace("var PDF_NOTE_TEXT_COLOR = '#ee3124';", "var PDF_NOTE_TEXT_COLOR = 'red';").replace("var PDF_NOTE_HIGHLIGHT_COLOR = '#ffd400';", "var PDF_NOTE_HIGHLIGHT_COLOR = '#00FF00';"));
+  const c = JSON.parse(/var PDFV_CFG=(\{.*?\});/.exec(request(m, e, { tab: 'upload' }).body)[1]);
+  check('note colors: bad value falls back, good value used', c.textColor === '#ee3124' && c.hlColor === '#00ff00', JSON.stringify([c.textColor, c.hlColor]));
 }
 
 // ---- 5. uploads: notes flag reaches the audit log; nothing else changes ----

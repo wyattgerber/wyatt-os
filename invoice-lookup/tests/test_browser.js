@@ -150,14 +150,14 @@ async function inkPixels(page, idx) {
   check('order # guessed into the viewer', (await page.inputValue('#nbPdfOrder')) === 'EPO-00012345');
   check('nav 1 of 2', (await page.textContent('[data-r="pos"]')) === '1 of 2');
   check('ok says Next file', (await page.textContent('[data-r="ok"]')) === 'Next file');
-  check('tools enabled', !(await page.isDisabled('[data-tool="pen"]')));
+  check('tools enabled', !(await page.isDisabled('[data-tool="hl"]')) && !(await page.isDisabled('[data-tool="text"]')));
+  check('no pen tool, no color choice', (await page.locator('[data-tool="pen"]').count()) === 0 && (await page.locator('.nb-swatch, [data-color]').count()) === 0);
+  check('tools are Select, Highlight, Text, Erase', JSON.stringify(await page.$$eval('.nb-pdftools [data-tool]', bs => bs.map(b => b.getAttribute('data-tool')))) === '["view","hl","text","erase"]');
 
   const b1 = await ovBox(page, 0);
   await page.click('[data-tool="hl"]');
   await drag(page, b1, [[60, 95], [420, 112]]);
-  await page.click('[data-tool="pen"]');
-  await drag(page, b1, [[60, 140], [160, 170], [260, 140], [360, 170]]);
-  await page.click('[data-color="#1d4ed8"]');
+  await drag(page, b1, [[60, 140], [360, 160]]);
   await page.click('[data-tool="text"]');
   await page.mouse.click(b1.x + 420, b1.y + 200);
   await page.keyboard.type('Approved JD');
@@ -174,6 +174,13 @@ async function inkPixels(page, idx) {
     }, [idx, x0, y0, x1, y1]);
   }
   check('note is where it was typed', (await inkIn(0, 420, 195, 520, 240)) > 0);
+  const tint = await page.evaluate(() => {
+    const cv = document.querySelectorAll('.nb-pdfov')[0], r = cv.width / parseFloat(cv.style.width);
+    const d = cv.getContext('2d').getImageData(Math.round(420 * r), Math.round(195 * r), Math.round(100 * r), Math.round(45 * r)).data;
+    let R = 0, G = 0, B = 0, n = 0; for (let k = 0; k < d.length; k += 4) if (d[k + 3] > 200) { R += d[k]; G += d[k + 1]; B += d[k + 2]; n++; }
+    return [R / n, G / n, B / n].map(Math.round);
+  });
+  check('typed note is red (#ee3124)', Math.abs(tint[0] - 0xee) < 20 && Math.abs(tint[1] - 0x31) < 25 && Math.abs(tint[2] - 0x24) < 25, tint);
   await page.click('[data-tool="view"]');
   await page.mouse.move(b1.x + 440, b1.y + 210);
   await page.waitForTimeout(50);
@@ -192,7 +199,7 @@ async function inkPixels(page, idx) {
   await drag(page, b1, [[440, 210], [520, 330], [590, 460]]);
   check('moved again', (await inkIn(0, 570, 445, 670, 490)) > 0);
   // A stray stroke, erased, undone (comes back), erased again.
-  await page.click('[data-tool="pen"]');
+  await page.click('[data-tool="hl"]');
   await drag(page, b1, [[300, 420], [380, 440]]);
   const withStray = await inkPixels(page, 0);
   await page.click('[data-tool="erase"]');
@@ -212,8 +219,8 @@ async function inkPixels(page, idx) {
   await page.mouse.click(b2.x + 80, b2.y + 80);
   await page.keyboard.type('Rot note');
   await page.keyboard.press('Enter');
-  await page.click('[data-tool="pen"]');
-  await drag(page, b2, [[80, 120], [300, 120]]);
+  await page.click('[data-tool="hl"]');
+  await drag(page, b2, [[80, 120], [300, 140]]);
   await page.evaluate(() => { document.querySelector('.nb-pdfscroll').scrollTop = 0; });
   await page.screenshot({ path: path.join(OUT, '2-viewer-marked.png') });
   const pgBox = await page.locator('.nb-pdfpage').first().boundingBox(), scBox = await page.locator('.nb-pdfscroll').boundingBox();
@@ -294,7 +301,7 @@ async function inkPixels(page, idx) {
   check('attach viewer title', (await page.textContent('#nbPdfTitle')) === 'Order # EPO-00012345');
   check('attach viewer ok/cancel', (await page.textContent('[data-r="ok"]')) === 'Attach' && await page.isVisible('[data-r="cancel"]'));
   check('attach viewer has no order fields or nav', await page.isHidden('[data-r="fields"]') && await page.isHidden('[data-r="nav"]'));
-  await page.click('[data-tool="pen"]');
+  await page.click('[data-tool="hl"]');
   const b3 = await ovBox(page, 0);
   await drag(page, b3, [[100, 200], [300, 260]]);
   await page.screenshot({ path: path.join(OUT, '6-attach-viewer.png') });
@@ -318,7 +325,7 @@ async function inkPixels(page, idx) {
   await page.click('tr[data-bill="2509"] .nb-attachbtn');
   await (await fc).setFiles(path.join(OUT, 'plain.pdf'));
   await page.waitForSelector('dialog.nb-pdfdlg[open] .nb-pdfov');
-  await page.click('[data-tool="pen"]');
+  await page.click('[data-tool="hl"]');
   const b4 = await ovBox(page, 0);
   await drag(page, b4, [[100, 200], [300, 260]]);
   let asked = '';
@@ -344,7 +351,7 @@ async function inkPixels(page, idx) {
   await page.waitForSelector('dialog.nb-pdfdlg[open] iframe.nb-pdfnative', { timeout: 15000 });
   const m1 = await page.textContent('[data-r="msg"]');
   check('row drop opens viewer; damaged PDF falls back to browser viewer', dropOk && /cannot be opened in the note tools/.test(m1), m1);
-  check('fallback: tools off', await page.isDisabled('[data-tool="pen"]'));
+  check('fallback: tools off', await page.isDisabled('[data-tool="hl"]'));
   await page.click('[data-r="ok"]');
   await page.waitForFunction(() => /attached\./.test(document.querySelector('tr[data-bill="2509"] .nb-attachnote').textContent), null, { timeout: 15000 });
   check('fallback still attaches the PDF as is', A.env.created.length === n0 + 2 && Buffer.from(A.env.created[n0 + 1].contents, 'base64').toString().indexOf('not real') > 0);
