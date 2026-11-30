@@ -21,9 +21,10 @@ The Suitelet tries **Invoice #** first (it matches the invoice's externalId), th
 
 ## Set up before you deploy
 
-1. **Confirm the lookup fields.** At the top of the Suitelet:
-   - `FLD_REFERENCE = 'otherrefnum'`: the standard PO/Check Number field. Change it if Reference # is stored somewhere else.
-   - `FLD_CASS = 'custbody_cass_number'`: **a placeholder.** Set it to the real field id. If an id is wrong, the review screen shows a "Lookup not fully available" warning and the other lookups keep working.
+1. **Lookup fields** (confirmed), at the top of the Suitelet:
+   - `FLD_REFERENCE = 'otherrefnum'`: Reference #, the standard PO/Check Number field.
+   - `FLD_CASS = 'custbody_cat_reference_number'`: CASS #.
+   If either field stops resolving, the review screen shows a "Lookup not fully available" warning and the other lookups keep working.
 2. **Brand files (optional).** Make the folder `SuiteScripts/Nussbaum Brand/` in the File Cabinet and upload these files from the Nussbaum design system:
    `nussbaum-logo-transparent.png`, `UniversLTPro-Condensed.ttf`, `UniversLTPro-BoldCond.ttf`, `UniversLTPro-55Roman.ttf`, `UniversLTPro-65Bold.ttf`.
    Do **not** tick "Available Without Login": the fonts are licensed for internal use only. If any file is missing, the page uses Arial Narrow / Helvetica and shows no logo.

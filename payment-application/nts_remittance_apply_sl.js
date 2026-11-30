@@ -111,12 +111,12 @@ function (serverWidget, query, file, task, runtime, url) {
     var MR_SCRIPT_ID = 'customscript_nts_remittance_apply_mr';
     var MR_DEPLOY_ID = 'customdeploy_nts_remittance_apply_mr';
 
-    // Invoice fields the Reference # and CASS # columns are matched against.
-    // CONFIRM BOTH before relying on them. If a field id is wrong, the review
-    // screen says that lookup is unavailable and every other lookup still runs;
-    // nothing is matched on a guess. Set either to '' to switch it off.
-    var FLD_REFERENCE = 'otherrefnum';            // standard "PO/Check Number" field
-    var FLD_CASS      = 'custbody_cass_number';   // placeholder -- set to the real id
+    // Invoice fields the Reference # and CASS # columns are matched against
+    // (both confirmed with AR). If a field id stops resolving, the review screen
+    // says that lookup is unavailable and every other lookup still runs; nothing
+    // is matched on a guess. Set either to '' to switch it off.
+    var FLD_REFERENCE = 'otherrefnum';                    // standard "PO/Check Number" field
+    var FLD_CASS      = 'custbody_cat_reference_number';  // CASS #
 
     // Header names accepted for each column, after lower-casing and stripping
     // everything but letters and digits ("Invoice #" -> "invoice").
