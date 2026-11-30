@@ -908,7 +908,15 @@ function (serverWidget, query, file, task, runtime, url) {
             'text-transform:uppercase;color:var(--fg-1);margin:0;}' +
 
         // Settings (top right)
-        '.nbpa-settings{position:absolute;top:16px;right:16px;z-index:20;text-align:left;}' +
+        '.nbpa-settings{position:absolute;top:16px;right:16px;z-index:20;display:flex;align-items:center;gap:8px;' +
+            'text-align:left;}' +
+        '.nbpa-home{display:inline-flex;align-items:center;gap:6px;height:40px;padding:0 8px;border-radius:2px;' +
+            'font-family:var(--font-display);font-weight:700;font-size:13px;letter-spacing:.06em;' +
+            'text-transform:uppercase;color:var(--fg-2) !important;text-decoration:none !important;' +
+            'transition:background-color 150ms var(--ease),color 150ms var(--ease);}' +
+        '.nbpa-home:hover{background:var(--bg-2);color:var(--fg-1) !important;}' +
+        '.nbpa-home svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.75;' +
+            'stroke-linecap:round;stroke-linejoin:round;}' +
         '.nbpa-gear{display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;padding:0;' +
             'border:1px solid transparent;border-radius:2px;background:transparent;color:var(--fg-2);cursor:pointer;' +
             'transition:background-color 150ms var(--ease),color 150ms var(--ease);}' +
@@ -1065,6 +1073,13 @@ function (serverWidget, query, file, task, runtime, url) {
         'a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09' +
         'a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4' +
         'a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>';
+
+    var ICON_EXTERNAL =
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/>' +
+        '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>';
+
+    // The page has no NetSuite ribbon, so this is the way back. Opens a new tab.
+    var NETSUITE_HOME = '/app/center/card.nl';
 
     // Where the dark/light choice is remembered, per browser.
     var THEME_KEY = 'nbpa-theme';
@@ -1336,6 +1351,8 @@ function (serverWidget, query, file, task, runtime, url) {
                'document.currentScript.parentNode.classList.add("is-dark");' +
                'document.documentElement.classList.add("nbpa-dark");}}catch(e){}</script>');
         h.push('<div class="nbpa-settings">' +
+               '<a class="nbpa-home" href="' + NETSUITE_HOME + '" target="_blank" rel="noopener" ' +
+               'title="Open NetSuite in a new tab">NetSuite' + ICON_EXTERNAL + '</a>' +
                '<button type="button" class="nbpa-gear" data-gear aria-label="Settings" title="Settings" ' +
                'aria-haspopup="true" aria-expanded="false">' + ICON_SETTINGS + '</button>' +
                '<div class="nbpa-menu" data-menu role="dialog" aria-label="Settings" hidden>' +
@@ -1363,7 +1380,9 @@ function (serverWidget, query, file, task, runtime, url) {
     }
 
     function writeHtml(context, html, hidden) {
-        var form = serverWidget.createForm({ title: 'Payment Application' });
+        // No NetSuite ribbon: the page stands on its own, like the other AR
+        // Suitelets. Anything that leads back into NetSuite opens a new tab.
+        var form = serverWidget.createForm({ title: 'Payment Application', hideNavBar: true });
         form.addField({
             id: 'custpage_page', type: serverWidget.FieldType.INLINEHTML, label: ' '
         }).defaultValue = html;

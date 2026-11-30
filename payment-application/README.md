@@ -29,4 +29,5 @@ The Suitelet tries **Invoice #** first (it matches the invoice's externalId), th
    `nussbaum-logo-transparent.png`, `nussbaum-logo-reversed.png`, `UniversLTPro-Condensed.ttf`, `UniversLTPro-BoldCond.ttf`, `UniversLTPro-55Roman.ttf`, `UniversLTPro-65Bold.ttf`.
    Do **not** tick "Available Without Login": the fonts are licensed for internal use only. If any file is missing, the page uses Arial Narrow / Helvetica and shows no logo.
 3. **Dark mode** is in the settings menu (gear icon, top right). Each person's choice is saved in their own browser and stays on as they move between pages. The reversed logo (`nussbaum-logo-reversed.png`, same folder) is used in dark mode; without it, dark mode shows no logo.
-4. Script and deployment ids are the same as before, so existing links and the Map/Reduce handoff keep working.
+4. **No NetSuite ribbon.** The page is built with `hideNavBar`, like the other AR Suitelets. The NetSuite link in the top right, and every invoice and payment link, opens NetSuite in a new tab.
+5. Script and deployment ids are the same as before, so existing links and the Map/Reduce handoff keep working.
