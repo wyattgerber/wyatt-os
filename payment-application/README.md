@@ -26,6 +26,7 @@ The Suitelet tries **Invoice #** first (it matches the invoice's externalId), th
    - `FLD_CASS = 'custbody_cat_reference_number'`: CASS #.
    If either field stops resolving, the review screen shows a "Lookup not fully available" warning and the other lookups keep working.
 2. **Brand files (optional).** Make the folder `SuiteScripts/Nussbaum Brand/` in the File Cabinet and upload these files from the Nussbaum design system:
-   `nussbaum-logo-transparent.png`, `UniversLTPro-Condensed.ttf`, `UniversLTPro-BoldCond.ttf`, `UniversLTPro-55Roman.ttf`, `UniversLTPro-65Bold.ttf`.
+   `nussbaum-logo-transparent.png`, `nussbaum-logo-reversed.png`, `UniversLTPro-Condensed.ttf`, `UniversLTPro-BoldCond.ttf`, `UniversLTPro-55Roman.ttf`, `UniversLTPro-65Bold.ttf`.
    Do **not** tick "Available Without Login": the fonts are licensed for internal use only. If any file is missing, the page uses Arial Narrow / Helvetica and shows no logo.
-3. Script and deployment ids are the same as before, so existing links and the Map/Reduce handoff keep working.
+3. **Dark mode** is in the settings menu (gear icon, top right). Each person's choice is saved in their own browser and stays on as they move between pages. The reversed logo (`nussbaum-logo-reversed.png`, same folder) is used in dark mode; without it, dark mode shows no logo.
+4. Script and deployment ids are the same as before, so existing links and the Map/Reduce handoff keep working.

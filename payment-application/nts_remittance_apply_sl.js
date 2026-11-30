@@ -167,7 +167,8 @@ function (serverWidget, query, file, task, runtime, url) {
     // NOT tick "Available Without Login"; the fonts are licensed internally).
     // Anything missing is skipped and the fallback fonts apply. '' turns it off.
     var BRAND_FOLDER = 'SuiteScripts/Nussbaum Brand/';
-    var BRAND_LOGO   = 'nussbaum-logo-transparent.png';
+    var BRAND_LOGO      = 'nussbaum-logo-transparent.png';   // light theme
+    var BRAND_LOGO_DARK = 'nussbaum-logo-reversed.png';      // dark theme
     var BRAND_FONTS  = [
         { family: 'Univers LT Pro Cond', weight: 400, file: 'UniversLTPro-Condensed.ttf' },
         { family: 'Univers LT Pro Cond', weight: 700, file: 'UniversLTPro-BoldCond.ttf' },
@@ -862,41 +863,79 @@ function (serverWidget, query, file, task, runtime, url) {
 
     var STYLE =
         '<style>' +
-        // NetSuite's own page title would repeat the heading below.
-        '.uir-page-title{display:none !important;}' +
+        // Dark mode reaches the page behind the Suitelet too (set by clientCommon).
+        'html.nbpa-dark,html.nbpa-dark body{background:#000008 !important;}' +
         '.nbpa{' +
             '--nb-white:#ffffff;--nb-black:#000008;--nb-red:#ee3124;--nb-red-hover:#c8271c;--nb-red-press:#a51e14;' +
-            '--nb-blue:#1e5a78;--nb-blue-10:#e3ebee;--nb-blue-5:#f3f6f8;' +
+            '--nb-blue:#1e5a78;' +
             '--bg-1:#ffffff;--bg-2:#e9e9ea;--bg-3:#d8d9db;' +
             '--fg-1:#1b2428;--fg-2:#474f53;--fg-3:#6f767a;--fg-inverse:#ffffff;--fg-accent:#ee3124;' +
             '--accent-hover:#c8271c;--accent-press:#a51e14;--focus-ring:#ee3124;' +
             '--border-subtle:#bbbfc1;--border-control:#6f767a;--border-strong:#000008;' +
+            // Not design-system names: the few pairings that change between themes.
+            '--red-text:#c8271c;--info-bg:#e3ebee;--info-fg:#1b2428;--hover-bg:#f3f6f8;' +
+            '--shadow:0 4px 12px rgba(0,0,8,.08);' +
             '--font-display:"Univers LT Pro Cond","Univers Condensed","Arial Narrow",Arial,sans-serif;' +
             '--font-body:"Univers LT Pro","Helvetica Neue",Arial,sans-serif;' +
             '--ease:cubic-bezier(0,0,.2,1);' +
+            'position:relative;max-width:1280px;margin:0 auto;padding:24px 24px 40px;' +
             'font-family:var(--font-body);font-weight:400;font-size:14px;line-height:1.5;' +
-            'color:var(--fg-1);background:var(--bg-1);max-width:1400px;padding:8px 0 32px;}' +
+            'color:var(--fg-1);background:var(--bg-1);color-scheme:light;}' +
+        // Dark theme -- the design system's dark values.
+        '.nbpa.is-dark{' +
+            '--bg-1:#000008;--bg-2:#1b2428;--bg-3:#323a3e;' +
+            '--fg-1:#ffffff;--fg-2:#d8d9db;--fg-3:#a0a4a8;' +
+            '--border-subtle:#474f53;--border-control:#878d90;--border-strong:#ffffff;' +
+            '--red-text:#ee3124;--info-bg:#1e5a78;--info-fg:#ffffff;--hover-bg:#1b2428;' +
+            '--shadow:0 4px 12px rgba(0,0,0,.6);color-scheme:dark;}' +
         '.nbpa *,.nbpa *::before,.nbpa *::after{box-sizing:border-box;}' +
         '.nbpa [hidden]{display:none !important;}' +
-        '.nbpa p{margin:0 0 12px;}' +
+        // :where keeps this default at class-level weight, so every rule below wins.
+        '.nbpa :where(p,h1,h2){margin:0;}' +
 
-        // Page header
-        '.nbpa-head{padding-bottom:16px;margin-bottom:24px;border-bottom:2px solid var(--border-strong);}' +
-        '.nbpa-logo{display:block;height:36px;width:auto;margin-bottom:24px;}' +
+        // Page header -- centred.
+        '.nbpa-head{text-align:center;padding:0 48px 24px;margin-bottom:32px;border-bottom:2px solid var(--border-strong);}' +
+        '.nbpa-logo{display:block;height:40px;width:auto;margin:0 auto 24px;}' +
+        '.nbpa-logo--dark{display:none;}' +
+        '.nbpa.is-dark .nbpa-logo--light{display:none;}' +
+        '.nbpa.is-dark .nbpa-logo--dark{display:block;}' +
         '.nbpa-overline{font-family:var(--font-display);font-weight:700;font-size:12px;line-height:1.3;' +
-            'letter-spacing:.18em;text-transform:uppercase;color:var(--fg-accent);margin:0 0 4px;}' +
-        '.nbpa-h1{font-family:var(--font-display);font-weight:700;font-size:40px;line-height:1.02;' +
+            'letter-spacing:.18em;text-transform:uppercase;color:var(--fg-accent);margin:0 0 8px;}' +
+        '.nbpa-h1{font-family:var(--font-display);font-weight:700;font-size:40px;line-height:1.1;' +
             'text-transform:uppercase;color:var(--fg-1);margin:0;}' +
-        '.nbpa-lead{font-size:16px;line-height:1.6;color:var(--fg-2);margin:12px 0 0;max-width:70ch;}' +
+        '.nbpa-lead{font-size:15px;line-height:1.6;color:var(--fg-2);margin:12px auto 0;max-width:70ch;}' +
         '.nbpa-h5{font-family:var(--font-display);font-weight:700;font-size:18px;line-height:1.1;' +
             'text-transform:uppercase;color:var(--fg-1);margin:0;}' +
 
+        // Settings (top right)
+        '.nbpa-settings{position:absolute;top:16px;right:16px;z-index:20;text-align:left;}' +
+        '.nbpa-gear{display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;padding:0;' +
+            'border:1px solid transparent;border-radius:2px;background:transparent;color:var(--fg-2);cursor:pointer;' +
+            'transition:background-color 150ms var(--ease),color 150ms var(--ease);}' +
+        '.nbpa-gear:hover,.nbpa-gear[aria-expanded="true"]{background:var(--bg-2);color:var(--fg-1);}' +
+        '.nbpa-gear svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.75;' +
+            'stroke-linecap:round;stroke-linejoin:round;}' +
+        '.nbpa-menu{position:absolute;top:48px;right:0;width:240px;padding:16px;background:var(--bg-1);' +
+            'border:1px solid var(--border-subtle);border-radius:4px;box-shadow:var(--shadow);}' +
+        '.nbpa-menu-label{font-family:var(--font-display);font-weight:700;font-size:12px;letter-spacing:.18em;' +
+            'text-transform:uppercase;color:var(--fg-2);margin:0 0 12px;}' +
+        '.nbpa-switch{display:flex;width:100%;align-items:center;justify-content:space-between;gap:12px;padding:0;' +
+            'border:0;background:transparent;color:var(--fg-1);font-family:var(--font-body);font-size:15px;' +
+            'cursor:pointer;text-align:left;}' +
+        '.nbpa-track{position:relative;flex:none;width:40px;height:22px;border-radius:2px;background:var(--bg-3);' +
+            'border:1px solid var(--border-control);transition:background-color 150ms var(--ease);}' +
+        '.nbpa-track::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:1px;' +
+            'background:var(--fg-2);transition:transform 150ms var(--ease),background-color 150ms var(--ease);}' +
+        '.nbpa-switch[aria-checked="true"] .nbpa-track{background:var(--nb-red);border-color:var(--nb-red);}' +
+        '.nbpa-switch[aria-checked="true"] .nbpa-track::after{transform:translateX(18px);background:#ffffff;}' +
+
         // Buttons
-        '.nbpa-btn{display:inline-flex;align-items:center;gap:8px;padding:12px 24px;border:1px solid transparent;' +
-            'border-radius:2px;font-family:var(--font-display);font-weight:700;font-size:14px;line-height:1;' +
-            'letter-spacing:.06em;text-transform:uppercase;cursor:pointer;text-decoration:none !important;' +
+        '.nbpa-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:12px 24px;' +
+            'border:1px solid transparent;border-radius:2px;font-family:var(--font-display);font-weight:700;' +
+            'font-size:14px;line-height:1;letter-spacing:.06em;text-transform:uppercase;cursor:pointer;' +
+            'text-decoration:none !important;' +
             'transition:background-color 150ms var(--ease),color 150ms var(--ease),transform 150ms var(--ease);}' +
-        '.nbpa-btn:focus-visible,.nbpa a:focus-visible,.nbpa input:focus-visible,.nbpa [tabindex]:focus-visible' +
+        '.nbpa button:focus-visible,.nbpa a:focus-visible,.nbpa input:focus-visible,.nbpa [tabindex]:focus-visible' +
             '{outline:2px solid var(--focus-ring);outline-offset:2px;}' +
         '.nbpa-btn:active{transform:scale(.98);}' +
         '.nbpa-btn--primary{background:var(--nb-red);color:var(--fg-inverse) !important;}' +
@@ -906,31 +945,33 @@ function (serverWidget, query, file, task, runtime, url) {
             'padding:11px 23px;}' +
         '.nbpa-btn--secondary:hover{background:var(--bg-3);}' +
         '.nbpa-btn--ghost{background:transparent;color:var(--fg-1) !important;padding-left:8px;padding-right:8px;}' +
-        '.nbpa-btn--ghost:hover{color:var(--accent-hover) !important;}' +
+        '.nbpa-btn--ghost:hover{color:var(--red-text) !important;}' +
         '.nbpa-btn[disabled]{background:var(--bg-3);color:var(--fg-3) !important;border-color:transparent;' +
             'cursor:not-allowed;transform:none;}' +
-        '.nbpa-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-top:24px;}' +
+        '.nbpa-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:12px 16px;margin-top:32px;}' +
 
         // Bands and alerts. Internal Blue is allowed here because this page is internal.
-        '.nbpa-info{background:var(--nb-blue-10);color:var(--fg-1);padding:12px 16px;margin:0 0 24px;' +
-            'font-size:14px;line-height:1.5;}' +
+        '.nbpa-info{background:var(--info-bg);color:var(--info-fg);padding:12px 16px;margin:0 0 32px;' +
+            'font-size:14px;line-height:1.5;text-align:center;}' +
         '.nbpa-info strong{font-weight:700;}' +
-        '.nbpa-alert{border:2px solid var(--accent-hover);border-radius:2px;padding:12px 16px;margin:0 0 24px;' +
+        '.nbpa-alert{border:2px solid var(--red-text);border-radius:2px;padding:12px 16px;margin:0 auto 32px;' +
             'background:var(--bg-1);}' +
         '.nbpa-alert-title{font-family:var(--font-display);font-weight:700;font-size:14px;letter-spacing:.06em;' +
-            'text-transform:uppercase;color:var(--accent-hover);margin:0 0 4px;}' +
-        '.nbpa-alert p{margin:0;color:var(--fg-1);}' +
+            'text-transform:uppercase;color:var(--red-text);margin:0 0 4px;}' +
+        '.nbpa-alert p{color:var(--fg-1);}' +
         '.nbpa-alert ul{margin:4px 0 0;padding-left:18px;color:var(--fg-1);}' +
-        '.nbpa-help{font-size:13px;line-height:1.45;color:var(--fg-3);margin:8px 0 0;}' +
-        '.nbpa-help--error{color:var(--accent-hover);font-weight:700;}' +
+        '.nbpa-help{font-size:13px;line-height:1.45;color:var(--fg-3);margin:12px 0 0;text-align:center;}' +
+        '.nbpa-help--error{color:var(--red-text);font-weight:700;}' +
 
-        // Drop zone
+        // Upload -- a centred column.
+        '#nbpa-upload{max-width:760px;margin:0 auto;}' +
+        '.nbpa-narrow{max-width:760px;margin-left:auto;margin-right:auto;}' +
         '.nbpa-drop{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;' +
-            'min-height:220px;padding:40px 24px;border:2px dashed var(--border-control);border-radius:4px;' +
+            'min-height:240px;padding:40px 24px;border:2px dashed var(--border-control);border-radius:4px;' +
             'background:var(--bg-1);color:var(--fg-2);cursor:pointer;' +
             'transition:background-color 150ms var(--ease),border-color 150ms var(--ease);}' +
-        '.nbpa-drop:hover{background:var(--nb-blue-5);border-color:var(--fg-1);}' +
-        '.nbpa-drop.is-over{background:var(--nb-blue-5);border-color:var(--nb-red);border-style:solid;}' +
+        '.nbpa-drop:hover{background:var(--hover-bg);border-color:var(--fg-1);}' +
+        '.nbpa-drop.is-over{background:var(--hover-bg);border-color:var(--nb-red);border-style:solid;}' +
         '.nbpa-drop.is-loaded{border-style:solid;border-color:var(--fg-1);}' +
         '.nbpa-drop svg{width:24px;height:24px;stroke:currentColor;fill:none;stroke-width:1.75;' +
             'stroke-linecap:round;stroke-linejoin:round;margin-bottom:12px;color:var(--fg-2);}' +
@@ -938,12 +979,12 @@ function (serverWidget, query, file, task, runtime, url) {
             'text-transform:uppercase;color:var(--fg-1);margin:0 0 8px;word-break:break-word;}' +
         '.nbpa-drop-sub{font-size:14px;color:var(--fg-2);}' +
         '.nbpa-drop-sub u{color:var(--fg-1);text-decoration-color:var(--nb-red);text-underline-offset:3px;}' +
-        '.nbpa-columns{margin-top:24px;font-size:13px;color:var(--fg-3);}' +
+        '.nbpa-columns{margin:24px 0 0;font-size:13px;line-height:1.6;color:var(--fg-3);text-align:center;}' +
         '.nbpa-columns code{font-family:var(--font-body);font-size:13px;color:var(--fg-2);}' +
 
         // Summary figures
         '.nbpa-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:16px;margin:0 0 32px;}' +
-        '.nbpa-stat{border:1px solid var(--border-subtle);border-radius:4px;padding:16px 24px;}' +
+        '.nbpa-stat{border:1px solid var(--border-subtle);border-radius:4px;padding:16px 24px;text-align:center;}' +
         '.nbpa-stat-label{font-family:var(--font-display);font-size:13px;letter-spacing:.06em;' +
             'text-transform:uppercase;color:var(--fg-2);}' +
         '.nbpa-stat-value{font-family:var(--font-display);font-weight:700;font-size:32px;line-height:1.1;' +
@@ -958,14 +999,14 @@ function (serverWidget, query, file, task, runtime, url) {
             'font-variant-numeric:tabular-nums;}' +
         '.nbpa-figs span span{font-family:var(--font-display);font-size:12px;letter-spacing:.06em;' +
             'text-transform:uppercase;color:var(--fg-2);margin-right:6px;}' +
-        '.nbpa-batch-msg{margin:8px 0 0;font-size:14px;font-weight:700;color:var(--accent-hover);}' +
+        '.nbpa-batch-msg{margin:8px 0 0;font-size:14px;font-weight:700;color:var(--red-text);}' +
 
         // Status words (a word, never a coloured row)
         '.nbpa-tag{display:inline-block;padding:1px 6px;border:1px solid var(--border-control);border-radius:2px;' +
             'font-family:var(--font-display);font-size:12px;line-height:1.4;letter-spacing:.06em;' +
             'text-transform:uppercase;color:var(--fg-1);background:var(--bg-1);white-space:nowrap;}' +
-        '.nbpa-tag--ready{background:var(--nb-blue);border-color:var(--nb-blue);color:var(--fg-inverse);}' +
-        '.nbpa-tag--bad{border-color:var(--accent-hover);color:var(--accent-hover);font-weight:700;}' +
+        '.nbpa-tag--ready{background:var(--nb-blue);border-color:var(--nb-blue);color:#ffffff;}' +
+        '.nbpa-tag--bad{border-color:var(--red-text);color:var(--red-text);font-weight:700;}' +
 
         // Table
         '.nbpa-scroll{overflow-x:auto;}' +
@@ -978,17 +1019,18 @@ function (serverWidget, query, file, task, runtime, url) {
         '.nbpa-table td{padding:12px;border-bottom:1px solid var(--border-subtle);vertical-align:top;' +
             'overflow-wrap:break-word;word-wrap:break-word;}' +
         '.nbpa-table tr:last-child td{border-bottom:0;}' +
-        '.nbpa-table tbody tr:hover td{background:var(--nb-blue-5);}' +
+        '.nbpa-table tbody tr:hover td{background:var(--hover-bg);}' +
         '.nbpa-table .num{text-align:right;font-variant-numeric:tabular-nums;}' +
         '.nbpa-table a{color:var(--fg-1);text-decoration:underline;text-decoration-color:var(--nb-red);' +
             'text-underline-offset:3px;}' +
-        '.nbpa-table a:hover{color:var(--accent-hover);}' +
+        '.nbpa-table a:hover{color:var(--red-text);}' +
         '.nbpa-inv{font-weight:700;color:var(--fg-1);}' +
         '.nbpa-sub{margin-top:4px;font-size:12px;color:var(--fg-3);line-height:1.6;}' +
-        '.nbpa-err{color:var(--accent-hover);font-size:13px;font-weight:700;}' +
+        '.nbpa-err{color:var(--red-text);font-size:13px;font-weight:700;}' +
         '.nbpa-note{color:var(--fg-2);font-size:13px;margin:0 0 6px;}' +
         '.nbpa-in{width:100%;font-family:var(--font-body);font-size:13px;line-height:1.3;color:var(--fg-1);' +
             'background:var(--bg-1);padding:6px 8px;border:1px solid var(--border-control);border-radius:2px;}' +
+        '.nbpa-in::placeholder{color:var(--fg-3);}' +
         '.nbpa-in:hover{border-color:var(--fg-2);}' +
         '.nbpa-in:focus{outline:2px solid var(--focus-ring);outline-offset:1px;}' +
         '.nbpa-in.num{text-align:right;}' +
@@ -997,9 +1039,10 @@ function (serverWidget, query, file, task, runtime, url) {
             'font-variant-numeric:tabular-nums;}' +
         '.nbpa-radio input{accent-color:var(--nb-red);margin:0;width:16px;height:16px;}' +
 
-        // Commit bar
-        '.nbpa-bar{position:sticky;bottom:0;z-index:5;display:flex;flex-wrap:wrap;align-items:center;gap:8px 24px;' +
-            'background:var(--bg-1);border-top:2px solid var(--border-strong);padding:16px 0;margin-top:8px;}' +
+        // Commit bar -- centred, pinned to the bottom of the window.
+        '.nbpa-bar{position:sticky;bottom:0;z-index:5;display:flex;flex-wrap:wrap;align-items:center;' +
+            'justify-content:center;gap:12px 24px;background:var(--bg-1);border-top:2px solid var(--border-strong);' +
+            'padding:16px 0;margin-top:8px;}' +
         '.nbpa-bar-total{font-family:var(--font-display);font-size:14px;letter-spacing:.06em;' +
             'text-transform:uppercase;color:var(--fg-2);}' +
         '.nbpa-bar-total b{font-weight:700;font-size:22px;color:var(--fg-1);letter-spacing:0;margin-left:6px;' +
@@ -1014,6 +1057,18 @@ function (serverWidget, query, file, task, runtime, url) {
         '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/>' +
         '<path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="m9 15 2 2 4-4"/></svg>';
 
+    var ICON_SETTINGS =
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 ' +
+        '1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 ' +
+        '1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25' +
+        'a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08' +
+        'a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09' +
+        'a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4' +
+        'a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>';
+
+    // Where the dark/light choice is remembered, per browser.
+    var THEME_KEY = 'nbpa-theme';
+
     /**
      * Logo and Univers @font-face rules from BRAND_FOLDER, loaded once per
      * request. Each file.load costs 10 units; a missing file is skipped quietly.
@@ -1022,7 +1077,7 @@ function (serverWidget, query, file, task, runtime, url) {
 
     function brand() {
         if (_brand) return _brand;
-        _brand = { logoUrl: null, fontCss: '' };
+        _brand = { logoUrl: null, logoDarkUrl: null, fontCss: '' };
         if (!BRAND_FOLDER) return _brand;
 
         function urlOf(name) {
@@ -1034,7 +1089,8 @@ function (serverWidget, query, file, task, runtime, url) {
             }
         }
 
-        _brand.logoUrl = urlOf(BRAND_LOGO);
+        _brand.logoUrl     = urlOf(BRAND_LOGO);
+        _brand.logoDarkUrl = urlOf(BRAND_LOGO_DARK);
         BRAND_FONTS.forEach(function (f) {
             var u = urlOf(f.file);
             if (!u) return;
@@ -1049,7 +1105,79 @@ function (serverWidget, query, file, task, runtime, url) {
      * Shared behaviour for every page. Serialised into the page with toString,
      * so it must stay plain browser ES5 and reference nothing from this module.
      */
-    function clientCommon() {
+    function clientCommon(cfg) {
+        var root = document.querySelector('.nbpa');
+        if (!root) return;
+
+        // ---- Fit into NetSuite's page -----------------------------------
+        // NetSuite puts an inline HTML field in a label/value table that sizes
+        // to its content, which pins the page to the left. Stretch the cells
+        // between us and the form so the content can centre, and drop the
+        // empty label cell. The ancestors are kept so dark mode can clear
+        // their white backgrounds.
+        var ancestors = [];
+        var inForm = true;
+        for (var el = root.parentNode; el && el !== document.documentElement; el = el.parentNode) {
+            ancestors.push(el);
+            if (el.tagName === 'FORM') inForm = false;
+            if (!inForm) continue;
+            if (el.tagName === 'TABLE' || el.tagName === 'TD') el.style.width = '100%';
+            if (el.tagName === 'TD' && el.parentNode) {
+                var cells = el.parentNode.children;
+                for (var i = 0; i < cells.length; i++) {
+                    var c = cells[i];
+                    if (c !== el && c.tagName === 'TD' && !c.querySelector('input,select,textarea,button,img,a') &&
+                        !c.textContent.replace(/\s/g, '')) {
+                        c.style.display = 'none';
+                    }
+                }
+            }
+        }
+
+        // NetSuite's own page title repeats the heading. Hide it by its text,
+        // which is stable, rather than by class names, which vary by theme.
+        var heads = document.querySelectorAll('h1');
+        for (var j = 0; j < heads.length; j++) {
+            var hd = heads[j];
+            if (root.contains(hd) || hd.textContent.replace(/\s+/g, ' ').trim() !== cfg.nsTitle) continue;
+            var box = (hd.closest && (hd.closest('.uir-page-title') || hd.closest('.uir-page-title-firstline'))) || hd;
+            box.style.display = 'none';
+        }
+
+        // ---- Theme ------------------------------------------------------
+        var gear = root.querySelector('[data-gear]');
+        var menu = root.querySelector('[data-menu]');
+        var sw   = root.querySelector('[data-theme-switch]');
+
+        function applyTheme(dark) {
+            root.classList.toggle('is-dark', dark);
+            document.documentElement.classList.toggle('nbpa-dark', dark);
+            for (var k = 0; k < ancestors.length; k++) {
+                ancestors[k].style.backgroundColor = dark ? 'transparent' : '';
+            }
+            if (sw) sw.setAttribute('aria-checked', dark ? 'true' : 'false');
+        }
+        applyTheme(root.classList.contains('is-dark'));
+
+        function openMenu(open) {
+            menu.hidden = !open;
+            gear.setAttribute('aria-expanded', open ? 'true' : 'false');
+            if (open) sw.focus();
+        }
+        if (gear && menu && sw) {
+            gear.addEventListener('click', function (e) { e.stopPropagation(); openMenu(menu.hidden); });
+            menu.addEventListener('click', function (e) { e.stopPropagation(); });
+            document.addEventListener('click', function () { if (!menu.hidden) openMenu(false); });
+            document.addEventListener('keydown', function (e) {
+                if (e.key === 'Escape' && !menu.hidden) { openMenu(false); gear.focus(); }
+            });
+            sw.addEventListener('click', function () {
+                var dark = !root.classList.contains('is-dark');
+                applyTheme(dark);
+                try { localStorage.setItem(cfg.themeKey, dark ? 'dark' : 'light'); } catch (e) { /* private window */ }
+            });
+        }
+
         // Submit the NetSuite form from one of our buttons. Disables the button
         // first so a double click cannot queue the same batch twice.
         window.nbpaSubmit = function (btn) {
@@ -1202,9 +1330,25 @@ function (serverWidget, query, file, task, runtime, url) {
         h.push(b.fontCss ? '<style>' + b.fontCss + '</style>' : '');
         h.push(STYLE);
         h.push('<div class="nbpa">');
+        // Apply a saved dark theme before anything paints, so the page does not
+        // flash white first.
+        h.push('<script>try{if(localStorage.getItem(' + JSON.stringify(THEME_KEY) + ')==="dark"){' +
+               'document.currentScript.parentNode.classList.add("is-dark");' +
+               'document.documentElement.classList.add("nbpa-dark");}}catch(e){}</script>');
+        h.push('<div class="nbpa-settings">' +
+               '<button type="button" class="nbpa-gear" data-gear aria-label="Settings" title="Settings" ' +
+               'aria-haspopup="true" aria-expanded="false">' + ICON_SETTINGS + '</button>' +
+               '<div class="nbpa-menu" data-menu role="dialog" aria-label="Settings" hidden>' +
+               '<p class="nbpa-menu-label">Appearance</p>' +
+               '<button type="button" class="nbpa-switch" role="switch" aria-checked="false" data-theme-switch>' +
+               '<span>Dark mode</span><span class="nbpa-track" aria-hidden="true"></span></button>' +
+               '</div></div>');
         h.push('<header class="nbpa-head">');
         if (b.logoUrl) {
-            h.push('<img class="nbpa-logo" src="' + esc(b.logoUrl) + '" alt="Nussbaum">');
+            h.push('<img class="nbpa-logo nbpa-logo--light" src="' + esc(b.logoUrl) + '" alt="Nussbaum">');
+        }
+        if (b.logoDarkUrl) {
+            h.push('<img class="nbpa-logo nbpa-logo--dark" src="' + esc(b.logoDarkUrl) + '" alt="Nussbaum">');
         }
         h.push('<p class="nbpa-overline">Payment application</p>');
         h.push('<h1 class="nbpa-h1">' + esc(opts.title) + '</h1>');
@@ -1212,7 +1356,7 @@ function (serverWidget, query, file, task, runtime, url) {
         h.push('</header>');
         h.push(opts.body);
         h.push('</div>');
-        h.push('<script>' + script(clientCommon) +
+        h.push('<script>' + script(clientCommon, { themeKey: THEME_KEY, nsTitle: 'Payment Application' }) +
                (opts.upload ? script(clientUpload, { maxBytes: MAX_CSV_BYTES, layout: EXPECTED_LAYOUT }) : '') +
                '</script>');
         return h.join('');
@@ -1244,10 +1388,10 @@ function (serverWidget, query, file, task, runtime, url) {
     function renderUpload(context, errorTitle, errorMessage) {
         var body = [];
 
+        body.push('<div id="nbpa-upload">');
         if (errorMessage) body.push(alertBox(errorTitle || 'Something went wrong', errorMessage));
 
         body.push(
-            '<div id="nbpa-upload">' +
             '<div class="nbpa-drop" data-drop tabindex="0" role="button" ' +
                 'aria-label="Drop a remittance CSV here, or press Enter to choose one">' +
               '<div data-empty>' + ICON_UPLOAD +
@@ -1273,8 +1417,6 @@ function (serverWidget, query, file, task, runtime, url) {
 
         writeHtml(context, page({
             title: 'Apply a remittance',
-            lead:  'Drop the formatted remittance below. We look up every row and show you the result. ' +
-                   'Nothing is written until you review it and create the payments.',
             body:  body.join(''),
             upload: true
         }), { custpage_action: 'analyze' });
