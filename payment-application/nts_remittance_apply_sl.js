@@ -910,13 +910,6 @@ function (serverWidget, query, file, task, runtime, url) {
         // Settings (top right)
         '.nbpa-settings{position:absolute;top:16px;right:16px;z-index:20;display:flex;align-items:center;gap:8px;' +
             'text-align:left;}' +
-        '.nbpa-home{display:inline-flex;align-items:center;gap:6px;height:40px;padding:0 8px;border-radius:2px;' +
-            'font-family:var(--font-display);font-weight:700;font-size:13px;letter-spacing:.06em;' +
-            'text-transform:uppercase;color:var(--fg-2) !important;text-decoration:none !important;' +
-            'transition:background-color 150ms var(--ease),color 150ms var(--ease);}' +
-        '.nbpa-home:hover{background:var(--bg-2);color:var(--fg-1) !important;}' +
-        '.nbpa-home svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.75;' +
-            'stroke-linecap:round;stroke-linejoin:round;}' +
         '.nbpa-gear{display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;padding:0;' +
             'border:1px solid transparent;border-radius:2px;background:transparent;color:var(--fg-2);cursor:pointer;' +
             'transition:background-color 150ms var(--ease),color 150ms var(--ease);}' +
@@ -1074,12 +1067,52 @@ function (serverWidget, query, file, task, runtime, url) {
         'a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4' +
         'a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>';
 
-    var ICON_EXTERNAL =
-        '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/>' +
-        '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>';
-
-    // The page has no NetSuite ribbon, so this is the way back. Opens a new tab.
-    var NETSUITE_HOME = '/app/center/card.nl';
+    // Browser-tab icon: the Nussbaum wave mark (white arcs on red) from the design
+    // system's Logos group, scaled to 64px. Built in so it needs no File Cabinet
+    // upload. Replace only with the official file, never a redrawn one.
+    var FAVICON_PNG =
+        'data:image/png;base64,' +
+        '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';
 
     // Where the dark/light choice is remembered, per browser.
     var THEME_KEY = 'nbpa-theme';
@@ -1121,6 +1154,18 @@ function (serverWidget, query, file, task, runtime, url) {
      * so it must stay plain browser ES5 and reference nothing from this module.
      */
     function clientCommon(cfg) {
+        // Swap NetSuite's tab icon for the Nussbaum wave.
+        var head = document.head || document.getElementsByTagName('head')[0];
+        if (head && cfg.favicon) {
+            var old = head.querySelectorAll('link[rel~="icon"]');
+            for (var q = 0; q < old.length; q++) old[q].parentNode.removeChild(old[q]);
+            var icon = document.createElement('link');
+            icon.rel = 'icon';
+            icon.type = 'image/png';
+            icon.href = cfg.favicon;
+            head.appendChild(icon);
+        }
+
         var root = document.querySelector('.nbpa');
         if (!root) return;
 
@@ -1378,8 +1423,6 @@ function (serverWidget, query, file, task, runtime, url) {
                'document.currentScript.parentNode.classList.add("is-dark");' +
                'document.documentElement.classList.add("nbpa-dark");}}catch(e){}</script>');
         h.push('<div class="nbpa-settings">' +
-               '<a class="nbpa-home" href="' + NETSUITE_HOME + '" target="_blank" rel="noopener" ' +
-               'title="Open NetSuite in a new tab">NetSuite' + ICON_EXTERNAL + '</a>' +
                '<button type="button" class="nbpa-gear" data-gear aria-label="Settings" title="Settings" ' +
                'aria-haspopup="true" aria-expanded="false">' + ICON_SETTINGS + '</button>' +
                '<div class="nbpa-menu" data-menu role="dialog" aria-label="Settings" hidden>' +
@@ -1400,7 +1443,8 @@ function (serverWidget, query, file, task, runtime, url) {
         h.push('</header>');
         h.push(opts.body);
         h.push('</div>');
-        h.push('<script>' + script(clientCommon, { themeKey: THEME_KEY, nsTitle: 'Payment Application' }) +
+        h.push('<script>' + script(clientCommon, { themeKey: THEME_KEY, nsTitle: 'Payment Application',
+                                       favicon: FAVICON_PNG }) +
                (opts.upload ? script(clientUpload, { maxBytes: MAX_CSV_BYTES, layout: EXPECTED_LAYOUT }) : '') +
                '</script>');
         return h.join('');
