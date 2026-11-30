@@ -9,13 +9,31 @@
  *   (formerly "Remittance Payment Apply"; the script and deployment ids are
  *   unchanged, so existing links and the Map/Reduce handoff still resolve.)
  *
- * AR uploads a formatted remittance CSV. This script resolves every row against
- * live NetSuite data, classifies it, and renders a review table. Nothing is
- * written to the ledger here. On commit it writes a resolved-batch JSON file to
- * the File Cabinet and queues nts_remittance_apply_mr.js to do the actual work.
+ * AR drops a formatted remittance CSV onto the page. This script resolves every
+ * row against live NetSuite data, classifies it, and renders a review table.
+ * Nothing is written to the ledger here. On commit it writes a resolved-batch
+ * JSON file to the File Cabinet and queues nts_remittance_apply_mr.js to do the
+ * actual work.
  *
- * Expected CSV (header row 1):
- *   InvoiceNumber, Billto, PaidAmt, Fee, PayDate, Description
+ * Expected CSV (header row 1; columns are matched by name, in any order):
+ *   Invoice #, Reference #, CASS #, Billto, Paid Amount, Fee, Pay Date, Description
+ *
+ * The older layout (InvoiceNumber, Billto, PaidAmt, Fee, PayDate, Description)
+ * still reads -- see COLUMNS for every header name accepted.
+ *
+ * FINDING THE INVOICE
+ * Each row is looked up by Invoice # first, then Reference #, then CASS #. The
+ * first key that lands on exactly one NTS invoice wins, and the review table
+ * says which key it was. Invoice # is the invoice's externalId (confirmed with
+ * AR). Reference # and CASS # are not unique across customers, so they only
+ * match invoices belonging to the row's Billto; if one still matches several,
+ * the single open invoice among them is taken, and otherwise the row is flagged
+ * rather than guessed at. When a row carries more than one key and they point
+ * at different invoices, the row shows a notice so AR can see the disagreement
+ * before committing.
+ *
+ * Two rows landing on the same invoice are both flagged. The Map/Reduce keys
+ * apply lines by invoice, so letting both through would silently drop one.
  *
  * PaidAmt is GROSS -- the full amount credited against the invoice. Fee is what
  * the customer withheld from it, so the cash actually received is PaidAmt less
@@ -42,18 +60,30 @@
  * A Suitelet gets 1,000 governance units. Creating a payment costs roughly 40-60.
  * A 20-payment file would exceed the budget mid-run, leaving some payments created
  * and some not, with no rollback. Every lookup here is a bulk SuiteQL query --
- * three of them, regardless of file size -- and all record writes happen in the
+ * a fixed handful regardless of file size -- and all record writes happen in the
  * Map/Reduce, which yields and resumes.
  *
  * Batch key: REMIT-<BILLTO>-<yyyyMMdd>-<seq>, always suffixed from -A.
- * Editable in the review table so a second same-day batch becomes -B.
+ *
+ * THE UPLOAD
+ * The file is read in the browser (drag and drop, or click to choose) and posted
+ * as text in a hidden field, so the page has no NetSuite file field and the drop
+ * zone can be styled. UTF-8 is tried first, then Windows-1252, which is what
+ * Excel's plain "CSV (Comma delimited)" save produces.
+ *
+ * LOOK AND FEEL
+ * Styled to the Nussbaum design system: near-monochrome, condensed caps
+ * headings, red used only for the primary action, focus rings and errors,
+ * Internal Blue for the one info band. The Univers files and the logo are
+ * optional -- put them in BRAND_FOLDER and they are picked up by name; leave
+ * them out and the page falls back to Arial Narrow / Helvetica and no logo.
  *
  * NO DEPLOYMENT PARAMETERS
  * Everything configurable is a constant below. This script's deployment has an
  * empty Parameters subtab by design.
  */
-define(['N/ui/serverWidget', 'N/query', 'N/file', 'N/task', 'N/runtime', 'N/url', 'N/redirect'],
-function (serverWidget, query, file, task, runtime, url, redirect) {
+define(['N/ui/serverWidget', 'N/query', 'N/file', 'N/task', 'N/runtime', 'N/url'],
+function (serverWidget, query, file, task, runtime, url) {
 
     // --------------------------------------------------------------------
     // Configuration -- names, not internal ids
@@ -81,7 +111,34 @@ function (serverWidget, query, file, task, runtime, url, redirect) {
     var MR_SCRIPT_ID = 'customscript_nts_remittance_apply_mr';
     var MR_DEPLOY_ID = 'customdeploy_nts_remittance_apply_mr';
 
-    var EXPECTED_HEADERS = ['invoicenumber', 'billto', 'paidamt', 'fee', 'paydate', 'description'];
+    // Invoice fields the Reference # and CASS # columns are matched against.
+    // CONFIRM BOTH before relying on them. If a field id is wrong, the review
+    // screen says that lookup is unavailable and every other lookup still runs;
+    // nothing is matched on a guess. Set either to '' to switch it off.
+    var FLD_REFERENCE = 'otherrefnum';            // standard "PO/Check Number" field
+    var FLD_CASS      = 'custbody_cass_number';   // placeholder -- set to the real id
+
+    // Header names accepted for each column, after lower-casing and stripping
+    // everything but letters and digits ("Invoice #" -> "invoice").
+    var COLUMNS = {
+        invoice:     ['invoice', 'invoicenumber', 'invoiceno', 'invoicenum', 'invoiceid'],
+        reference:   ['reference', 'referencenumber', 'referenceno', 'ref', 'refnumber', 'refno'],
+        cass:        ['cass', 'cassnumber', 'cassno'],
+        billto:      ['billto'],
+        paid:        ['paidamount', 'paidamt', 'amountpaid', 'paid'],
+        fee:         ['fee', 'fees', 'feeamount'],
+        paydate:     ['paydate', 'paymentdate'],
+        description: ['description', 'desc', 'memo']
+    };
+    var EXPECTED_LAYOUT =
+        'Invoice #, Reference #, CASS #, Billto, Paid Amount, Fee, Pay Date, Description';
+
+    // The order rows are looked up in. raw = the property readCsv fills.
+    var LOOKUP_KEYS = [
+        { id: 'invoice',   label: 'Invoice #',   raw: 'invoiceRaw' },
+        { id: 'reference', label: 'Reference #', raw: 'referenceRaw' },
+        { id: 'cass',      label: 'CASS #',      raw: 'cassRaw' }
+    ];
 
     // Custom fields carrying the recorded overpayment.
     var FLD_OVERPAY_AMT = 'custbody_wyt_overpaid_amount';
@@ -92,6 +149,10 @@ function (serverWidget, query, file, task, runtime, url, redirect) {
     // rather than erroring, which is the worst failure mode for a payment run.
     var CHUNK = 500;
 
+    // A remittance CSV is a few KB. Anything past this is almost certainly the
+    // wrong file, and the text travels in a form field, so refuse it early.
+    var MAX_CSV_BYTES = 1024 * 1024;
+
     // Variance at or under this is small enough to clear; anything above it gets
     // chased. Mirrors the threshold in nts_ar_small_balance_writeoff_mr.js -- if
     // that one changes, change this too, or the review screen will tell AR
@@ -101,6 +162,19 @@ function (serverWidget, query, file, task, runtime, url, redirect) {
     // it only shows which side of the line each variance falls on.
     var WRITEOFF_THRESHOLD = 25;
 
+    // Optional brand files, loaded by File Cabinet path. Upload the PNG and the
+    // .ttf files from the Nussbaum design system here (internal use only -- do
+    // NOT tick "Available Without Login"; the fonts are licensed internally).
+    // Anything missing is skipped and the fallback fonts apply. '' turns it off.
+    var BRAND_FOLDER = 'SuiteScripts/Nussbaum Brand/';
+    var BRAND_LOGO   = 'nussbaum-logo-transparent.png';
+    var BRAND_FONTS  = [
+        { family: 'Univers LT Pro Cond', weight: 400, file: 'UniversLTPro-Condensed.ttf' },
+        { family: 'Univers LT Pro Cond', weight: 700, file: 'UniversLTPro-BoldCond.ttf' },
+        { family: 'Univers LT Pro',      weight: 400, file: 'UniversLTPro-55Roman.ttf' },
+        { family: 'Univers LT Pro',      weight: 700, file: 'UniversLTPro-65Bold.ttf' }
+    ];
+
     // Row classifications
     var CLASS = {
         EXACT:    'EXACT',
@@ -108,6 +182,13 @@ function (serverWidget, query, file, task, runtime, url, redirect) {
         OVER:     'OVER',
         CLAWBACK: 'CLAWBACK',
         ERROR:    'ERROR'
+    };
+    var CLASS_WORD = {
+        EXACT:    'Exact',
+        SHORT:    'Short pay',
+        OVER:     'Overpaid',
+        CLAWBACK: 'Clawback',
+        ERROR:    'Needs attention'
     };
 
     // --------------------------------------------------------------------
@@ -180,9 +261,14 @@ function (serverWidget, query, file, task, runtime, url, redirect) {
         }
     }
 
+    function joinOr(list) {
+        if (list.length < 2) return list.join('');
+        return list.slice(0, -1).join(', ') + ' or ' + list[list.length - 1];
+    }
+
     /**
      * A link back into this same Suitelet. Used for the "check result" and
-     * "start another" navigation, so no client script is needed.
+     * "start another" navigation.
      */
     function selfUrl(params) {
         var s = runtime.getCurrentScript();
@@ -197,6 +283,10 @@ function (serverWidget, query, file, task, runtime, url, redirect) {
 
     function paymentUrl(id) {
         return '/app/accounting/transactions/custpymt.nl?id=' + id;
+    }
+
+    function invoiceUrl(id) {
+        return '/app/accounting/transactions/custinvc.nl?id=' + id;
     }
 
     function runSql(sql, label) {
@@ -232,6 +322,11 @@ function (serverWidget, query, file, task, runtime, url, redirect) {
             display: mo + '/' + d + '/' + y,
             sql: ('0' + mo).slice(-2) + '/' + ('0' + d).slice(-2) + '/' + y
         };
+    }
+
+    function parseMoney(s) {
+        var n = parseFloat(String(s).replace(/[$,\s]/g, ''));
+        return isNaN(n) ? null : round2(n);
     }
 
     // --------------------------------------------------------------------
@@ -275,34 +370,52 @@ function (serverWidget, query, file, task, runtime, url, redirect) {
         });
     }
 
-    function readCsv(fileObj) {
-        var rows = parseCsv(fileObj.getContents());
-        if (!rows.length) throw new Error('File is empty.');
+    function normHeader(h) {
+        return String(h).toLowerCase().replace(/[^a-z0-9]/g, '');
+    }
 
-        var headers = rows[0].map(function (h) {
-            return String(h).trim().toLowerCase().replace(/\s+/g, '');
+    function readCsv(text) {
+        var rows = parseCsv(text);
+        if (!rows.length) throw new Error('The file is empty.');
+
+        var headers = rows[0].map(normHeader);
+        var col = {};
+        Object.keys(COLUMNS).forEach(function (k) {
+            for (var i = 0; i < headers.length; i++) {
+                if (COLUMNS[k].indexOf(headers[i]) !== -1) { col[k] = i; return; }
+            }
         });
 
-        for (var i = 0; i < EXPECTED_HEADERS.length; i++) {
-            if (headers[i] !== EXPECTED_HEADERS[i]) {
-                throw new Error(
-                    'Unexpected header layout. Expected: ' + EXPECTED_HEADERS.join(', ') +
-                    ' -- got: ' + headers.join(', ') +
-                    '. This does not look like a formatted remittance file.');
-            }
+        var missing = [];
+        if (col.invoice === undefined && col.reference === undefined && col.cass === undefined) {
+            missing.push('Invoice #, Reference # or CASS #');
+        }
+        if (col.billto === undefined)  missing.push('Billto');
+        if (col.paid === undefined)    missing.push('Paid Amount');
+        if (col.paydate === undefined) missing.push('Pay Date');
+        if (missing.length) {
+            throw new Error('This does not look like a formatted remittance file. Missing: ' +
+                            missing.join('; ') + '. The first row should read: ' +
+                            EXPECTED_LAYOUT + '.');
+        }
+
+        function cell(c, k) {
+            return col[k] === undefined ? '' : String(c[col[k]] || '').trim();
         }
 
         var out = [];
         for (var r = 1; r < rows.length; r++) {
             var c = rows[r];
             out.push({
-                lineNo:      r + 1,
-                invoiceRaw:  String(c[0] || '').trim(),
-                billtoRaw:   String(c[1] || '').trim(),
-                paidRaw:     String(c[2] || '').trim(),
-                feeRaw:      String(c[3] || '').trim(),
-                dateRaw:     String(c[4] || '').trim(),
-                description: String(c[5] || '').trim()
+                lineNo:       r + 1,
+                invoiceRaw:   cell(c, 'invoice'),
+                referenceRaw: cell(c, 'reference'),
+                cassRaw:      cell(c, 'cass'),
+                billtoRaw:    cell(c, 'billto'),
+                paidRaw:      cell(c, 'paid'),
+                feeRaw:       cell(c, 'fee'),
+                dateRaw:      cell(c, 'paydate'),
+                description:  cell(c, 'description')
             });
         }
         return out;
@@ -336,15 +449,21 @@ function (serverWidget, query, file, task, runtime, url, redirect) {
     }
 
     /**
-     * InvoiceNumber on the remittance IS the invoice's externalId -- confirmed with
-     * AR. No tranId fallback and no trailing-letter stripping: a number that does
-     * not match is a real error, and guessing at it would be worse than flagging it.
+     * NTS invoices whose `matchExpr` equals one of `values` (case-insensitive,
+     * trimmed). Returns { VALUE: [invoice, ...] } -- a list, because Reference #
+     * and CASS # are not unique.
+     *
+     * Invoice # IS the invoice's externalId -- confirmed with AR. No tranId
+     * fallback and no trailing-letter stripping: a number that does not match is
+     * a real error, and guessing at it would be worse than flagging it.
      */
-    function resolveInvoices(rawNumbers) {
+    function findInvoices(values, matchExpr, label) {
         var byKey = {};
-        if (!rawNumbers.length) return byKey;
+        if (!values.length) return byKey;
 
-        chunked(rawNumbers, CHUNK, function (batch) {
+        var key = "UPPER(TRIM(" + matchExpr + "))";
+
+        chunked(values, CHUNK, function (batch) {
             var list = batch.map(function (n) { return sqlStr(n.toUpperCase()); }).join(',');
             var sql =
                 "SELECT t.id, t.tranid, NVL(t.externalid, '') AS externalid, t.entity, " +
@@ -352,7 +471,8 @@ function (serverWidget, query, file, task, runtime, url, redirect) {
                 "       NVL(t.foreignamountunpaid, 0) AS unpaid, " +
                 "       NVL(t.foreigntotal, 0) AS total, " +
                 "       NVL(t." + FLD_OVERPAY_AMT + ", 0) AS overpay_amt, " +
-                "       NVL(t." + FLD_OVERPAY_PMT + ", 0) AS overpay_pmt " +
+                "       NVL(t." + FLD_OVERPAY_PMT + ", 0) AS overpay_pmt, " +
+                "       " + key + " AS matchkey " +
                 "FROM transaction t " +
                 // transaction.subsidiary is exposed over REST SuiteQL but marked
                 // internal for the in-script SEARCH channel, so it throws
@@ -362,13 +482,36 @@ function (serverWidget, query, file, task, runtime, url, redirect) {
                 "JOIN transactionline tl ON tl.transaction = t.id AND tl.mainline = 'T' " +
                 "WHERE t.recordtype = 'invoice' " +
                 "  AND tl.subsidiary = " + subsidiaryId() + " " +
-                "  AND UPPER(t.externalid) IN (" + list + ")";
+                "  AND " + key + " IN (" + list + ")";
 
-            runSql(sql, 'invoices').forEach(function (r) {
-                byKey[String(r.externalid || '').toUpperCase()] = r;
+            runSql(sql, label).forEach(function (r) {
+                var k = String(r.matchkey || '');
+                (byKey[k] = byKey[k] || []).push(r);
             });
         });
         return byKey;
+    }
+
+    /**
+     * Reference # and CASS # live on fields whose ids are configuration. A wrong
+     * id must not take down the whole review: the lookup is skipped, the screen
+     * says why, and rows that had another key still resolve.
+     */
+    function findInvoicesOptional(values, fieldId, label, warnings) {
+        if (!values.length) return {};
+        if (!fieldId) {
+            warnings.push(label + ' lookup is switched off in this script, so the ' + label +
+                          ' column was not used. Rows with only a ' + label + ' cannot be matched.');
+            return {};
+        }
+        try {
+            return findInvoices(values, 't.' + fieldId, label + ' invoices');
+        } catch (e) {
+            warnings.push(label + ' lookup is unavailable (' + e.message + '). Check that the ' +
+                          'invoice field "' + fieldId + '" exists and is exposed to SuiteQL. ' +
+                          'Rows with only a ' + label + ' cannot be matched until it is fixed.');
+            return {};
+        }
     }
 
     /**
@@ -391,32 +534,133 @@ function (serverWidget, query, file, task, runtime, url, redirect) {
     }
 
     // --------------------------------------------------------------------
+    // Matching a row to its invoice
+    // --------------------------------------------------------------------
+
+    function invLabel(inv) {
+        return inv.externalid || inv.tranid || String(inv.id);
+    }
+
+    function isOpen(inv) {
+        return inv.status === 'A' && round2(inv.unpaid) > 0;
+    }
+
+    function hasOverpay(inv) {
+        return round2(inv.overpay_amt) > 0 && (parseInt(inv.overpay_pmt, 10) || 0) > 0;
+    }
+
+    /**
+     * Invoices one key value could mean. Invoice # (externalId) is unique, and is
+     * deliberately not filtered by customer so the "belongs to a different
+     * customer" error can fire. Reference # and CASS # repeat across customers,
+     * so they only count when the invoice is the row's own customer's.
+     */
+    function candidatesFor(key, value, cust, indexes) {
+        var list = (indexes[key.id] && indexes[key.id][value.toUpperCase()]) || [];
+        if (key.id !== 'invoice' && cust) {
+            list = list.filter(function (c) { return String(c.entity) === String(cust.id); });
+        }
+        return list;
+    }
+
+    function matchInvoice(r, cust, indexes) {
+        var tried = [], ambiguous = null;
+
+        // When a key hits several invoices, a payment row wants the one still
+        // open and a clawback row wants the one carrying a recorded overpayment.
+        var prefer = (r.paidAmt !== null && r.paidAmt < 0) ? hasOverpay : isOpen;
+
+        for (var i = 0; i < LOOKUP_KEYS.length; i++) {
+            var k = LOOKUP_KEYS[i], v = r[k.raw];
+            if (!v) continue;
+            tried.push(k.label + ' "' + v + '"');
+
+            var cands = candidatesFor(k, v, cust, indexes);
+            if (!cands.length) continue;
+
+            if (cands.length > 1) {
+                var preferred = cands.filter(prefer);
+                if (preferred.length === 1) {
+                    r.notices.push(k.label + ' ' + v + ' matches ' + cands.length +
+                                   ' invoices; took ' + invLabel(preferred[0]) + ', the only ' +
+                                   (prefer === isOpen ? 'open one.' : 'one with a recorded overpayment.'));
+                    cands = preferred;
+                } else {
+                    if (!ambiguous) {
+                        ambiguous = k.label + ' "' + v + '" matches ' + cands.length + ' invoices (' +
+                                    cands.map(invLabel).join(', ') + ')';
+                    }
+                    continue;
+                }
+            }
+
+            r.invoice   = cands[0];
+            r.matchedBy = k;
+
+            if (ambiguous) r.notices.push(ambiguous + '. Matched on ' + k.label + ' instead.');
+
+            // Any other key on the row that points somewhere else is worth seeing
+            // before commit. Not an error: Invoice # is authoritative, and the
+            // secondary fields are not always populated.
+            LOOKUP_KEYS.forEach(function (o) {
+                if (o.id === k.id || !r[o.raw]) return;
+                var other = candidatesFor(o, r[o.raw], cust, indexes);
+                var agrees = other.some(function (c) { return String(c.id) === String(r.invoice.id); });
+                if (other.length && !agrees) {
+                    r.notices.push(o.label + ' ' + r[o.raw] + ' points to ' +
+                                   other.map(invLabel).join(', ') + ', not this invoice. ' +
+                                   'Matched on ' + k.label + '.');
+                }
+            });
+            return;
+        }
+
+        r.invoice = null;
+        if (!tried.length)  r.errors.push('Invoice #, Reference # and CASS # are all blank');
+        else if (ambiguous) r.errors.push(ambiguous + '. Add the Invoice # to pick one.');
+        else                r.errors.push('No NTS invoice matches ' + joinOr(tried) +
+                                          (cust && (r.referenceRaw || r.cassRaw)
+                                              ? ' for ' + cust.entityid : ''));
+    }
+
+    // --------------------------------------------------------------------
     // Classification
     // --------------------------------------------------------------------
 
-    function classify(rows) {
-        var codes = [], numbers = [];
+    function classify(rows, warnings) {
+        var codes = [], seen = { invoice: {}, reference: {}, cass: {} };
+        var values = { invoice: [], reference: [], cass: [] };
+
         rows.forEach(function (r) {
             if (r.billtoRaw && codes.indexOf(r.billtoRaw) === -1) codes.push(r.billtoRaw);
-            if (r.invoiceRaw && numbers.indexOf(r.invoiceRaw) === -1) numbers.push(r.invoiceRaw);
+            LOOKUP_KEYS.forEach(function (k) {
+                var v = r[k.raw];
+                if (v && !seen[k.id][v.toUpperCase()]) {
+                    seen[k.id][v.toUpperCase()] = true;
+                    values[k.id].push(v);
+                }
+            });
         });
 
         var custIndex = resolveCustomers(codes);
-        var invIndex  = resolveInvoices(numbers);
+        var indexes = {
+            invoice:   findInvoices(values.invoice, 't.externalid', 'invoices'),
+            reference: findInvoicesOptional(values.reference, FLD_REFERENCE, 'Reference #', warnings),
+            cass:      findInvoicesOptional(values.cass, FLD_CASS, 'CASS #', warnings)
+        };
 
         // First pass -- everything except the live credit check.
-        var pendingPayments = [];
         rows.forEach(function (r) {
-            r.errors = [];
+            r.errors  = [];
+            r.notices = [];
 
-            var amt = parseFloat(String(r.paidRaw).replace(/[$,\s]/g, ''));
-            r.paidAmt = isNaN(amt) ? null : round2(amt);
-            if (r.paidAmt === null) r.errors.push('PaidAmt is not a number');
-            else if (r.paidAmt === 0)  r.errors.push('PaidAmt is zero');
+            r.paidAmt = parseMoney(r.paidRaw);
+            if (r.paidAmt === null)    r.errors.push('Paid Amount is not a number');
+            else if (r.paidAmt === 0)  r.errors.push('Paid Amount is zero');
 
             var d = parseDate(r.dateRaw);
             r.payDate = d;
-            if (!d) r.errors.push('PayDate not readable (expected M/D/YYYY)');
+            if (!d) r.errors.push('Pay Date not readable (expected M/D/YYYY)');
 
             // Fee the customer withheld. PaidAmt is gross -- the invoice is
             // relieved by the full PaidAmt and the fee is our cost, so the fee
@@ -424,8 +668,7 @@ function (serverWidget, query, file, task, runtime, url, redirect) {
             if (r.feeRaw === '') {
                 r.feeAmt = 0;
             } else {
-                var fee = parseFloat(String(r.feeRaw).replace(/[$,\s]/g, ''));
-                r.feeAmt = isNaN(fee) ? null : round2(fee);
+                r.feeAmt = parseMoney(r.feeRaw);
                 if (r.feeAmt === null)     r.errors.push('Fee is not a number');
                 else if (r.feeAmt < 0)     r.errors.push('Fee is negative');
                 else if (r.paidAmt !== null && r.paidAmt > 0 && r.feeAmt > r.paidAmt) {
@@ -439,39 +682,60 @@ function (serverWidget, query, file, task, runtime, url, redirect) {
             else if (cust.isinactive === 'T') r.errors.push('Customer ' + cust.entityid + ' is inactive');
             r.customer = cust || null;
 
-            var inv = r.invoiceRaw ? invIndex[r.invoiceRaw.toUpperCase()] : null;
-            if (!r.invoiceRaw) r.errors.push('InvoiceNumber is blank');
-            else if (!inv)     r.errors.push('No NTS invoice has externalId "' + r.invoiceRaw + '"');
-            r.invoice = inv || null;
+            matchInvoice(r, cust, indexes);
 
             if (r.invoice && cust && String(r.invoice.entity) !== String(cust.id)) {
                 r.errors.push('Invoice belongs to a different customer');
             }
+        });
 
-            if (r.paidAmt !== null && r.paidAmt < 0 && r.invoice) {
-                var recorded = round2(r.invoice.overpay_amt);
-                var pmtId    = parseInt(r.invoice.overpay_pmt, 10) || 0;
-                var want     = round2(Math.abs(r.paidAmt));
+        // Two rows on one invoice. The Map/Reduce keys apply lines by invoice id,
+        // so the second would silently replace the first. Flag every row involved.
+        var byInvoice = {};
+        rows.forEach(function (r) {
+            if (!r.invoice) return;
+            var k = String(r.invoice.id);
+            (byInvoice[k] = byInvoice[k] || []).push(r);
+        });
+        Object.keys(byInvoice).forEach(function (k) {
+            var group = byInvoice[k];
+            if (group.length < 2) return;
+            group.forEach(function (r) {
+                var others = group.filter(function (o) { return o !== r; })
+                                  .map(function (o) { return o.lineNo; });
+                r.errors.push('Invoice ' + invLabel(r.invoice) + ' is also on line' +
+                              (others.length > 1 ? 's ' : ' ') + others.join(', ') +
+                              '. Combine the rows into one, or remove the extra.');
+            });
+        });
 
-                if (!pmtId || recorded <= 0) {
-                    r.errors.push('Negative amount but no overpayment recorded on this invoice');
-                } else {
-                    // The ceiling is the smaller of what was recorded as overpaid
-                    // and what the remittance is taking back. A row claiming more
-                    // than was recorded is capped rather than rejected -- AR sees
-                    // the reduced figure in the box and can lower it further.
-                    r.creditPaymentId = pmtId;
-                    r.recordedOverpay = recorded;
-                    r.maxCredit       = round2(Math.min(recorded, want));
+        // Clawback ceilings.
+        var pendingPayments = [];
+        rows.forEach(function (r) {
+            if (!(r.paidAmt !== null && r.paidAmt < 0 && r.invoice)) return;
 
-                    if (want > recorded) {
-                        r.capped = true;
-                        r.notice = 'Remittance claims ' + money(want) + ' but only ' +
-                                   money(recorded) + ' was recorded as overpaid. Capped.';
-                    }
-                    if (pendingPayments.indexOf(pmtId) === -1) pendingPayments.push(pmtId);
-                }
+            var recorded = round2(r.invoice.overpay_amt);
+            var pmtId    = parseInt(r.invoice.overpay_pmt, 10) || 0;
+            var want     = round2(Math.abs(r.paidAmt));
+
+            if (!pmtId || recorded <= 0) {
+                r.errors.push('Negative amount but no overpayment recorded on this invoice');
+                return;
             }
+            // The ceiling is the smaller of what was recorded as overpaid and
+            // what the remittance is taking back. A row claiming more than was
+            // recorded is capped rather than rejected -- AR sees the reduced
+            // figure in the box and can lower it further.
+            r.creditPaymentId = pmtId;
+            r.recordedOverpay = recorded;
+            r.maxCredit       = round2(Math.min(recorded, want));
+
+            if (want > recorded) {
+                r.capped = true;
+                r.notices.push('Remittance claims ' + money(want) + ' but only ' +
+                               money(recorded) + ' was recorded as overpaid. Capped.');
+            }
+            if (pendingPayments.indexOf(pmtId) === -1) pendingPayments.push(pmtId);
         });
 
         // Second pass -- confirm the credit payments exist and belong to the customer.
@@ -509,11 +773,11 @@ function (serverWidget, query, file, task, runtime, url, redirect) {
                 return;
             }
 
-            r.openBalance  = open;
-            r.applyAmount  = round2(Math.min(r.paidAmt, open));
+            r.openBalance   = open;
+            r.applyAmount   = round2(Math.min(r.paidAmt, open));
             r.overageAmount = round2(Math.max(0, r.paidAmt - open));
 
-            if (r.overageAmount > 0)      r.klass = CLASS.OVER;
+            if (r.overageAmount > 0)       r.klass = CLASS.OVER;
             else if (r.applyAmount < open) r.klass = CLASS.SHORT;
             else                           r.klass = CLASS.EXACT;
         });
@@ -582,107 +846,537 @@ function (serverWidget, query, file, task, runtime, url, redirect) {
             // plus whatever is left unapplied.
             b.balanced = (round2(b.cashTotal + b.feeTotal + b.creditTotal) ===
                           round2(b.appliedTotal + b.residual));
-            b.committable = (b.errorCount === 0 && b.balanced && b.customerId && b.cashTotal > 0);
+            b.committable = !!(b.errorCount === 0 && b.balanced && b.customerId && b.cashTotal > 0);
 
             return b;
         });
     }
 
     // --------------------------------------------------------------------
-    // Rendering
+    // Rendering -- Nussbaum design system
     // --------------------------------------------------------------------
+    //
+    // Token values are copied from the Nussbaum design system (light theme) and
+    // scoped to .nbpa so nothing leaks into NetSuite's own chrome. Use the
+    // semantic tokens (--fg-1, --bg-2 ...) in rules, not the raw palette.
 
     var STYLE =
         '<style>' +
-        '.rm{font-family:Helvetica,Arial,sans-serif;font-size:12px;}' +
-        '.rm table{border-collapse:collapse;width:100%;margin-bottom:18px;table-layout:fixed;}' +
-        '.rm th{background:#003764;color:#fff;text-align:left;padding:6px 8px;font-weight:600;}' +
-        '.rm td{border-bottom:1px solid #e3e3e3;padding:5px 8px;vertical-align:top;' +
-        'overflow-wrap:break-word;word-wrap:break-word;}' +
-        '.rm .num{text-align:right;font-variant-numeric:tabular-nums;}' +
-        '.rm .bh{background:#f2f5f8;padding:8px 10px;border-left:4px solid #003764;margin-bottom:0;}' +
-        '.rm .bh.bad{border-left-color:#D64700;background:#fdf3ef;}' +
-        '.rm .k{display:inline-block;padding:1px 6px;border-radius:3px;font-size:11px;font-weight:600;}' +
-        '.rm .EXACT{background:#e7f2e8;color:#3D7A41;}' +
-        '.rm .SHORT{background:#fdf1e3;color:#B95C00;}' +
-        '.rm .OVER{background:#e6eef5;color:#36677D;}' +
-        '.rm .CLAWBACK{background:#efe9f5;color:#5b3f86;}' +
-        '.rm .ERROR{background:#fbe3da;color:#D64700;}' +
-        '.rm .err{color:#D64700;font-size:11px;}' +
-        '.rm .mut{color:#777;font-size:11px;}' +
-        '.rm .tot{font-weight:600;}' +
-        '.rm .btn{display:inline-block;background:#003764;color:#fff !important;' +
-        'padding:7px 14px;border-radius:3px;text-decoration:none !important;' +
-        'font-size:12px;font-weight:600;margin:4px 8px 4px 0;}' +
-        '.rm .btn.sec{background:#fff;color:#003764 !important;border:1px solid #003764;}' +
+        // NetSuite's own page title would repeat the heading below.
+        '.uir-page-title{display:none !important;}' +
+        '.nbpa{' +
+            '--nb-white:#ffffff;--nb-black:#000008;--nb-red:#ee3124;--nb-red-hover:#c8271c;--nb-red-press:#a51e14;' +
+            '--nb-blue:#1e5a78;--nb-blue-10:#e3ebee;--nb-blue-5:#f3f6f8;' +
+            '--bg-1:#ffffff;--bg-2:#e9e9ea;--bg-3:#d8d9db;' +
+            '--fg-1:#1b2428;--fg-2:#474f53;--fg-3:#6f767a;--fg-inverse:#ffffff;--fg-accent:#ee3124;' +
+            '--accent-hover:#c8271c;--accent-press:#a51e14;--focus-ring:#ee3124;' +
+            '--border-subtle:#bbbfc1;--border-control:#6f767a;--border-strong:#000008;' +
+            '--font-display:"Univers LT Pro Cond","Univers Condensed","Arial Narrow",Arial,sans-serif;' +
+            '--font-body:"Univers LT Pro","Helvetica Neue",Arial,sans-serif;' +
+            '--ease:cubic-bezier(0,0,.2,1);' +
+            'font-family:var(--font-body);font-weight:400;font-size:14px;line-height:1.5;' +
+            'color:var(--fg-1);background:var(--bg-1);max-width:1400px;padding:8px 0 32px;}' +
+        '.nbpa *,.nbpa *::before,.nbpa *::after{box-sizing:border-box;}' +
+        '.nbpa [hidden]{display:none !important;}' +
+        '.nbpa p{margin:0 0 12px;}' +
+
+        // Page header
+        '.nbpa-head{padding-bottom:16px;margin-bottom:24px;border-bottom:2px solid var(--border-strong);}' +
+        '.nbpa-logo{display:block;height:36px;width:auto;margin-bottom:24px;}' +
+        '.nbpa-overline{font-family:var(--font-display);font-weight:700;font-size:12px;line-height:1.3;' +
+            'letter-spacing:.18em;text-transform:uppercase;color:var(--fg-accent);margin:0 0 4px;}' +
+        '.nbpa-h1{font-family:var(--font-display);font-weight:700;font-size:40px;line-height:1.02;' +
+            'text-transform:uppercase;color:var(--fg-1);margin:0;}' +
+        '.nbpa-lead{font-size:16px;line-height:1.6;color:var(--fg-2);margin:12px 0 0;max-width:70ch;}' +
+        '.nbpa-h5{font-family:var(--font-display);font-weight:700;font-size:18px;line-height:1.1;' +
+            'text-transform:uppercase;color:var(--fg-1);margin:0;}' +
+
+        // Buttons
+        '.nbpa-btn{display:inline-flex;align-items:center;gap:8px;padding:12px 24px;border:1px solid transparent;' +
+            'border-radius:2px;font-family:var(--font-display);font-weight:700;font-size:14px;line-height:1;' +
+            'letter-spacing:.06em;text-transform:uppercase;cursor:pointer;text-decoration:none !important;' +
+            'transition:background-color 150ms var(--ease),color 150ms var(--ease),transform 150ms var(--ease);}' +
+        '.nbpa-btn:focus-visible,.nbpa a:focus-visible,.nbpa input:focus-visible,.nbpa [tabindex]:focus-visible' +
+            '{outline:2px solid var(--focus-ring);outline-offset:2px;}' +
+        '.nbpa-btn:active{transform:scale(.98);}' +
+        '.nbpa-btn--primary{background:var(--nb-red);color:var(--fg-inverse) !important;}' +
+        '.nbpa-btn--primary:hover{background:var(--accent-hover);}' +
+        '.nbpa-btn--primary:active{background:var(--accent-press);}' +
+        '.nbpa-btn--secondary{background:transparent;color:var(--fg-1) !important;border:2px solid var(--border-strong);' +
+            'padding:11px 23px;}' +
+        '.nbpa-btn--secondary:hover{background:var(--bg-3);}' +
+        '.nbpa-btn--ghost{background:transparent;color:var(--fg-1) !important;padding-left:8px;padding-right:8px;}' +
+        '.nbpa-btn--ghost:hover{color:var(--accent-hover) !important;}' +
+        '.nbpa-btn[disabled]{background:var(--bg-3);color:var(--fg-3) !important;border-color:transparent;' +
+            'cursor:not-allowed;transform:none;}' +
+        '.nbpa-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-top:24px;}' +
+
+        // Bands and alerts. Internal Blue is allowed here because this page is internal.
+        '.nbpa-info{background:var(--nb-blue-10);color:var(--fg-1);padding:12px 16px;margin:0 0 24px;' +
+            'font-size:14px;line-height:1.5;}' +
+        '.nbpa-info strong{font-weight:700;}' +
+        '.nbpa-alert{border:2px solid var(--accent-hover);border-radius:2px;padding:12px 16px;margin:0 0 24px;' +
+            'background:var(--bg-1);}' +
+        '.nbpa-alert-title{font-family:var(--font-display);font-weight:700;font-size:14px;letter-spacing:.06em;' +
+            'text-transform:uppercase;color:var(--accent-hover);margin:0 0 4px;}' +
+        '.nbpa-alert p{margin:0;color:var(--fg-1);}' +
+        '.nbpa-alert ul{margin:4px 0 0;padding-left:18px;color:var(--fg-1);}' +
+        '.nbpa-help{font-size:13px;line-height:1.45;color:var(--fg-3);margin:8px 0 0;}' +
+        '.nbpa-help--error{color:var(--accent-hover);font-weight:700;}' +
+
+        // Drop zone
+        '.nbpa-drop{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;' +
+            'min-height:220px;padding:40px 24px;border:2px dashed var(--border-control);border-radius:4px;' +
+            'background:var(--bg-1);color:var(--fg-2);cursor:pointer;' +
+            'transition:background-color 150ms var(--ease),border-color 150ms var(--ease);}' +
+        '.nbpa-drop:hover{background:var(--nb-blue-5);border-color:var(--fg-1);}' +
+        '.nbpa-drop.is-over{background:var(--nb-blue-5);border-color:var(--nb-red);border-style:solid;}' +
+        '.nbpa-drop.is-loaded{border-style:solid;border-color:var(--fg-1);}' +
+        '.nbpa-drop svg{width:24px;height:24px;stroke:currentColor;fill:none;stroke-width:1.75;' +
+            'stroke-linecap:round;stroke-linejoin:round;margin-bottom:12px;color:var(--fg-2);}' +
+        '.nbpa-drop-title{font-family:var(--font-display);font-weight:700;font-size:22px;line-height:1.1;' +
+            'text-transform:uppercase;color:var(--fg-1);margin:0 0 8px;word-break:break-word;}' +
+        '.nbpa-drop-sub{font-size:14px;color:var(--fg-2);}' +
+        '.nbpa-drop-sub u{color:var(--fg-1);text-decoration-color:var(--nb-red);text-underline-offset:3px;}' +
+        '.nbpa-columns{margin-top:24px;font-size:13px;color:var(--fg-3);}' +
+        '.nbpa-columns code{font-family:var(--font-body);font-size:13px;color:var(--fg-2);}' +
+
+        // Summary figures
+        '.nbpa-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:16px;margin:0 0 32px;}' +
+        '.nbpa-stat{border:1px solid var(--border-subtle);border-radius:4px;padding:16px 24px;}' +
+        '.nbpa-stat-label{font-family:var(--font-display);font-size:13px;letter-spacing:.06em;' +
+            'text-transform:uppercase;color:var(--fg-2);}' +
+        '.nbpa-stat-value{font-family:var(--font-display);font-weight:700;font-size:32px;line-height:1.1;' +
+            'color:var(--fg-1);font-variant-numeric:tabular-nums;}' +
+
+        // Batch card
+        '.nbpa-batch{border:1px solid var(--border-subtle);border-radius:4px;margin:0 0 32px;overflow:hidden;}' +
+        '.nbpa-batch-head{background:var(--bg-2);padding:16px 24px;}' +
+        '.nbpa-batch-title{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 16px;}' +
+        '.nbpa-batch-id{font-size:13px;color:var(--fg-2);}' +
+        '.nbpa-figs{display:flex;flex-wrap:wrap;gap:4px 24px;margin-top:8px;font-size:14px;color:var(--fg-1);' +
+            'font-variant-numeric:tabular-nums;}' +
+        '.nbpa-figs span span{font-family:var(--font-display);font-size:12px;letter-spacing:.06em;' +
+            'text-transform:uppercase;color:var(--fg-2);margin-right:6px;}' +
+        '.nbpa-batch-msg{margin:8px 0 0;font-size:14px;font-weight:700;color:var(--accent-hover);}' +
+
+        // Status words (a word, never a coloured row)
+        '.nbpa-tag{display:inline-block;padding:1px 6px;border:1px solid var(--border-control);border-radius:2px;' +
+            'font-family:var(--font-display);font-size:12px;line-height:1.4;letter-spacing:.06em;' +
+            'text-transform:uppercase;color:var(--fg-1);background:var(--bg-1);white-space:nowrap;}' +
+        '.nbpa-tag--ready{background:var(--nb-blue);border-color:var(--nb-blue);color:var(--fg-inverse);}' +
+        '.nbpa-tag--bad{border-color:var(--accent-hover);color:var(--accent-hover);font-weight:700;}' +
+
+        // Table
+        '.nbpa-scroll{overflow-x:auto;}' +
+        '.nbpa-table{width:100%;min-width:1040px;border-collapse:collapse;table-layout:fixed;font-size:14px;' +
+            'line-height:1.45;color:var(--fg-2);margin:0;}' +
+        '.nbpa-table th{background:var(--bg-2);color:var(--fg-1);text-align:left;font-family:var(--font-display);' +
+            'font-weight:400;font-size:13px;letter-spacing:.06em;text-transform:uppercase;padding:8px 12px;' +
+            'border-bottom:2px solid var(--border-strong);vertical-align:bottom;}' +
+        '.nbpa-batch .nbpa-table th{background:var(--bg-1);}' +
+        '.nbpa-table td{padding:12px;border-bottom:1px solid var(--border-subtle);vertical-align:top;' +
+            'overflow-wrap:break-word;word-wrap:break-word;}' +
+        '.nbpa-table tr:last-child td{border-bottom:0;}' +
+        '.nbpa-table tbody tr:hover td{background:var(--nb-blue-5);}' +
+        '.nbpa-table .num{text-align:right;font-variant-numeric:tabular-nums;}' +
+        '.nbpa-table a{color:var(--fg-1);text-decoration:underline;text-decoration-color:var(--nb-red);' +
+            'text-underline-offset:3px;}' +
+        '.nbpa-table a:hover{color:var(--accent-hover);}' +
+        '.nbpa-inv{font-weight:700;color:var(--fg-1);}' +
+        '.nbpa-sub{margin-top:4px;font-size:12px;color:var(--fg-3);line-height:1.6;}' +
+        '.nbpa-err{color:var(--accent-hover);font-size:13px;font-weight:700;}' +
+        '.nbpa-note{color:var(--fg-2);font-size:13px;margin:0 0 6px;}' +
+        '.nbpa-in{width:100%;font-family:var(--font-body);font-size:13px;line-height:1.3;color:var(--fg-1);' +
+            'background:var(--bg-1);padding:6px 8px;border:1px solid var(--border-control);border-radius:2px;}' +
+        '.nbpa-in:hover{border-color:var(--fg-2);}' +
+        '.nbpa-in:focus{outline:2px solid var(--focus-ring);outline-offset:1px;}' +
+        '.nbpa-in.num{text-align:right;}' +
+        '.nbpa-cap{font-size:12px;color:var(--fg-3);margin-top:4px;}' +
+        '.nbpa-radio{display:inline-flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap;' +
+            'font-variant-numeric:tabular-nums;}' +
+        '.nbpa-radio input{accent-color:var(--nb-red);margin:0;width:16px;height:16px;}' +
+
+        // Commit bar
+        '.nbpa-bar{position:sticky;bottom:0;z-index:5;display:flex;flex-wrap:wrap;align-items:center;gap:8px 24px;' +
+            'background:var(--bg-1);border-top:2px solid var(--border-strong);padding:16px 0;margin-top:8px;}' +
+        '.nbpa-bar-total{font-family:var(--font-display);font-size:14px;letter-spacing:.06em;' +
+            'text-transform:uppercase;color:var(--fg-2);}' +
+        '.nbpa-bar-total b{font-weight:700;font-size:22px;color:var(--fg-1);letter-spacing:0;margin-left:6px;' +
+            'font-variant-numeric:tabular-nums;}' +
         '</style>';
+
+    // Lucide icons, 1.75 stroke, currentColor -- per the design system.
+    var ICON_UPLOAD =
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>' +
+        '<polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>';
+    var ICON_FILE_CHECK =
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/>' +
+        '<path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="m9 15 2 2 4-4"/></svg>';
+
+    /**
+     * Logo and Univers @font-face rules from BRAND_FOLDER, loaded once per
+     * request. Each file.load costs 10 units; a missing file is skipped quietly.
+     */
+    var _brand = null;
+
+    function brand() {
+        if (_brand) return _brand;
+        _brand = { logoUrl: null, fontCss: '' };
+        if (!BRAND_FOLDER) return _brand;
+
+        function urlOf(name) {
+            try {
+                return file.load({ id: BRAND_FOLDER + name }).url;
+            } catch (e) {
+                log.debug({ title: 'Brand file not loaded', details: BRAND_FOLDER + name + ': ' + e.message });
+                return null;
+            }
+        }
+
+        _brand.logoUrl = urlOf(BRAND_LOGO);
+        BRAND_FONTS.forEach(function (f) {
+            var u = urlOf(f.file);
+            if (!u) return;
+            _brand.fontCss += '@font-face{font-family:"' + f.family + '";src:url("' +
+                              String(u).replace(/["\\]/g, '') + '") format("truetype");' +
+                              'font-weight:' + f.weight + ';font-style:normal;font-display:swap;}';
+        });
+        return _brand;
+    }
+
+    /**
+     * Shared behaviour for every page. Serialised into the page with toString,
+     * so it must stay plain browser ES5 and reference nothing from this module.
+     */
+    function clientCommon() {
+        // Submit the NetSuite form from one of our buttons. Disables the button
+        // first so a double click cannot queue the same batch twice.
+        window.nbpaSubmit = function (btn) {
+            var f = btn.form || document.getElementById('main_form') || document.forms[0];
+            if (!f || btn.disabled) return;
+            window.onbeforeunload = null;
+            btn.disabled = true;
+            btn.textContent = btn.getAttribute('data-busy') || 'Working\u2026';
+            HTMLFormElement.prototype.submit.call(f);
+        };
+        // Enter in a text box must never submit: on the review screen that
+        // would create the payments.
+        document.addEventListener('keydown', function (e) {
+            var t = e.target;
+            if (e.key === 'Enter' && t && t.tagName === 'INPUT' && t.closest && t.closest('.nbpa')) {
+                e.preventDefault();
+            }
+        }, true);
+    }
+
+    /**
+     * The drop zone. Reads the file in the browser and puts the text in a
+     * hidden field; the server never sees a file upload. Plain ES5.
+     */
+    function clientUpload(cfg) {
+        var root = document.getElementById('nbpa-upload');
+        if (!root) return;
+
+        var zone   = root.querySelector('[data-drop]');
+        var picker = root.querySelector('input[type=file]');
+        var text   = root.querySelector('textarea[name=custpage_csvtext]');
+        var name   = root.querySelector('input[name=custpage_csvname]');
+        var go     = root.querySelector('[data-go]');
+        var msg    = root.querySelector('[data-msg]');
+        var empty  = root.querySelector('[data-empty]');
+        var loaded = root.querySelector('[data-loaded]');
+        var fname  = root.querySelector('[data-fname]');
+        var fmeta  = root.querySelector('[data-fmeta]');
+
+        function fail(m) { msg.textContent = m; msg.hidden = false; }
+
+        function reset() {
+            text.value = ''; name.value = ''; go.disabled = true; picker.value = '';
+            loaded.hidden = true; empty.hidden = false; zone.classList.remove('is-loaded');
+        }
+
+        function size(n) {
+            return n < 1024 ? n + ' bytes' : (n / 1024).toFixed(1) + ' KB';
+        }
+
+        function take(f) {
+            msg.hidden = true;
+            if (!f) return;
+            if (!/\.csv$/i.test(f.name)) {
+                reset();
+                fail(/\.xlsx?$/i.test(f.name)
+                    ? 'That is an Excel workbook. Save it as CSV first, then drop the .csv here.'
+                    : 'That is not a CSV file. Drop the formatted remittance .csv.');
+                return;
+            }
+            if (f.size > cfg.maxBytes) {
+                reset();
+                fail('That file is ' + size(f.size) + '. A remittance CSV is a few KB, so check you picked the right one.');
+                return;
+            }
+            var rd = new FileReader();
+            rd.onload = function () {
+                var s;
+                try { s = new TextDecoder('utf-8', { fatal: true }).decode(rd.result); }
+                catch (e) { s = new TextDecoder('windows-1252').decode(rd.result); }
+                s = s.replace(/^\uFEFF/, '');
+
+                var lines = s.split(/\r?\n/).filter(function (l) { return l.replace(/[\s,"]/g, '') !== ''; });
+                var head = (lines[0] || '').toLowerCase().replace(/[^a-z,]/g, '');
+                if (head.indexOf('billto') === -1) {
+                    reset();
+                    fail('This does not look like a formatted remittance file. The first row should read: ' +
+                         cfg.layout + '.');
+                    return;
+                }
+                var n = lines.length - 1;
+                if (n < 1) {
+                    reset();
+                    fail('That file has a header row but no payments below it.');
+                    return;
+                }
+
+                text.value = s;
+                name.value = f.name;
+                fname.textContent = f.name;
+                fmeta.textContent = n + ' row' + (n === 1 ? '' : 's') + ' \u00b7 ' + size(f.size) +
+                                    ' \u00b7 click or drop to replace';
+                empty.hidden = true; loaded.hidden = false; zone.classList.add('is-loaded');
+                go.disabled = false;
+                go.focus();
+            };
+            rd.onerror = function () {
+                reset();
+                fail('We could not read that file. Save it again and drop it here.');
+            };
+            rd.readAsArrayBuffer(f);
+        }
+
+        zone.addEventListener('click', function () { picker.click(); });
+        zone.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); picker.click(); }
+        });
+        picker.addEventListener('change', function () { take(picker.files[0]); });
+
+        zone.addEventListener('dragenter', function (e) { e.preventDefault(); zone.classList.add('is-over'); });
+        zone.addEventListener('dragover', function (e) {
+            e.preventDefault();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+            zone.classList.add('is-over');
+        });
+        zone.addEventListener('dragleave', function (e) {
+            if (!zone.contains(e.relatedTarget)) zone.classList.remove('is-over');
+        });
+
+        // Accept a drop anywhere on the page. Without this, missing the zone by
+        // an inch makes the browser open the CSV and leave NetSuite.
+        window.addEventListener('dragover', function (e) { e.preventDefault(); });
+        window.addEventListener('drop', function (e) {
+            e.preventDefault();
+            zone.classList.remove('is-over');
+            var files = e.dataTransfer && e.dataTransfer.files;
+            if (!files || !files.length) return;
+            if (files.length > 1) { fail('Drop one remittance at a time.'); return; }
+            take(files[0]);
+        });
+
+        go.addEventListener('click', function () {
+            if (!text.value) { fail('Choose a remittance CSV first.'); return; }
+            window.nbpaSubmit(go);
+        });
+    }
+
+    function script(fn, cfg) {
+        var arg = cfg === undefined ? '' : JSON.stringify(cfg).replace(/</g, '\\u003c');
+        return '(' + fn.toString() + ')(' + arg + ');';
+    }
+
+    /**
+     * Wraps a page body in the shared header, styles and scripts. Every page
+     * goes through here, so the look stays consistent.
+     */
+    function page(opts) {
+        var b = brand();
+        var h = [];
+        h.push(b.fontCss ? '<style>' + b.fontCss + '</style>' : '');
+        h.push(STYLE);
+        h.push('<div class="nbpa">');
+        h.push('<header class="nbpa-head">');
+        if (b.logoUrl) {
+            h.push('<img class="nbpa-logo" src="' + esc(b.logoUrl) + '" alt="Nussbaum">');
+        }
+        h.push('<p class="nbpa-overline">Payment application</p>');
+        h.push('<h1 class="nbpa-h1">' + esc(opts.title) + '</h1>');
+        if (opts.lead) h.push('<p class="nbpa-lead">' + opts.lead + '</p>');
+        h.push('</header>');
+        h.push(opts.body);
+        h.push('</div>');
+        h.push('<script>' + script(clientCommon) +
+               (opts.upload ? script(clientUpload, { maxBytes: MAX_CSV_BYTES, layout: EXPECTED_LAYOUT }) : '') +
+               '</script>');
+        return h.join('');
+    }
+
+    function writeHtml(context, html, hidden) {
+        var form = serverWidget.createForm({ title: 'Payment Application' });
+        form.addField({
+            id: 'custpage_page', type: serverWidget.FieldType.INLINEHTML, label: ' '
+        }).defaultValue = html;
+
+        Object.keys(hidden || {}).forEach(function (k) {
+            form.addField({
+                id: k, type: serverWidget.FieldType.TEXT, label: k
+            }).updateDisplayType({ displayType: serverWidget.FieldDisplayType.HIDDEN })
+              .defaultValue = String(hidden[k]);
+        });
+
+        context.response.writePage(form);
+    }
+
+    function alertBox(title, message) {
+        return '<div class="nbpa-alert" role="alert"><p class="nbpa-alert-title">' + esc(title) + '</p>' +
+               '<p>' + esc(message) + '</p></div>';
+    }
+
+    // ---- Upload page ---------------------------------------------------
+
+    function renderUpload(context, errorTitle, errorMessage) {
+        var body = [];
+
+        if (errorMessage) body.push(alertBox(errorTitle || 'Something went wrong', errorMessage));
+
+        body.push(
+            '<div id="nbpa-upload">' +
+            '<div class="nbpa-drop" data-drop tabindex="0" role="button" ' +
+                'aria-label="Drop a remittance CSV here, or press Enter to choose one">' +
+              '<div data-empty>' + ICON_UPLOAD +
+                '<p class="nbpa-drop-title">Drop a remittance CSV here</p>' +
+                '<p class="nbpa-drop-sub">or <u>choose a file</u> from your computer</p>' +
+              '</div>' +
+              '<div data-loaded hidden>' + ICON_FILE_CHECK +
+                '<p class="nbpa-drop-title" data-fname></p>' +
+                '<p class="nbpa-drop-sub" data-fmeta></p>' +
+              '</div>' +
+            '</div>' +
+            '<input type="file" accept=".csv,text/csv" hidden>' +
+            '<textarea name="custpage_csvtext" hidden></textarea>' +
+            '<input type="hidden" name="custpage_csvname" value="">' +
+            '<p class="nbpa-help nbpa-help--error" data-msg role="alert" hidden></p>' +
+            '<div class="nbpa-actions">' +
+              '<button type="button" class="nbpa-btn nbpa-btn--primary" data-go data-busy="Looking up\u2026" disabled>' +
+              'Look up</button>' +
+            '</div>' +
+            '<p class="nbpa-columns">Columns: <code>' + esc(EXPECTED_LAYOUT) + '</code>. ' +
+              'We find each invoice by Invoice # first, then Reference #, then CASS #.</p>' +
+            '</div>');
+
+        writeHtml(context, page({
+            title: 'Apply a remittance',
+            lead:  'Drop the formatted remittance below. We look up every row and show you the result. ' +
+                   'Nothing is written until you review it and create the payments.',
+            body:  body.join(''),
+            upload: true
+        }), { custpage_action: 'analyze' });
+    }
+
+    // ---- Review page ---------------------------------------------------
+
+    function fig(label, value) {
+        return '<span><span>' + esc(label) + '</span>' + value + '</span>';
+    }
 
     function renderBatch(b) {
         var h = [];
-        var cls = b.committable ? 'bh' : 'bh bad';
 
-        h.push('<div class="' + cls + '">');
-        h.push('<strong>' + esc(b.billto) + '</strong> &nbsp; ' + esc(b.dateDisplay) +
-               ' &nbsp;&nbsp; <span class="mut">' + esc(b.externalId) + '</span><br>');
-        h.push('<span class="mut">Cash ' + money(b.cashTotal) +
-               (b.feeTotal ? ' &nbsp;|&nbsp; Fees withheld ' + money(b.feeTotal) : '') +
-               ' &nbsp;|&nbsp; Credits applied ' + money(b.creditTotal) +
-               ' &nbsp;|&nbsp; Applied to invoices ' + money(b.appliedTotal) +
-               ' &nbsp;|&nbsp; Left unapplied ' + money(b.residual) + '</span>');
+        h.push('<section class="nbpa-batch">');
+        h.push('<div class="nbpa-batch-head">');
+        h.push('<div class="nbpa-batch-title">' +
+               '<h2 class="nbpa-h5">' + esc(b.billto) + ' &middot; ' + esc(b.dateDisplay) + '</h2>' +
+               (b.committable
+                   ? '<span class="nbpa-tag nbpa-tag--ready">Ready</span>'
+                   : '<span class="nbpa-tag nbpa-tag--bad">Blocked</span>') +
+               '<span class="nbpa-batch-id">' + esc(b.externalId) + '</span>' +
+               '</div>');
+        h.push('<div class="nbpa-figs">' +
+               fig('Cash', money(b.cashTotal)) +
+               (b.feeTotal ? fig('Fees withheld', money(b.feeTotal)) : '') +
+               fig('Credits applied', money(b.creditTotal)) +
+               fig('Applied to invoices', money(b.appliedTotal)) +
+               fig('Left unapplied', money(b.residual)) +
+               '</div>');
 
         if (b.errorCount) {
-            h.push('<br><span class="err"><strong>' + b.errorCount +
-                   ' row(s) need attention. This batch will not be committed.</strong></span>');
-        }
-        if (!b.balanced) {
-            h.push('<br><span class="err"><strong>Totals do not reconcile. ' +
-                   'Cash plus credits should equal applied plus unapplied.</strong></span>');
+            h.push('<p class="nbpa-batch-msg">' + b.errorCount +
+                   (b.errorCount === 1 ? ' row needs' : ' rows need') +
+                   ' attention, so this batch will not be created.</p>');
+        } else if (!b.balanced) {
+            h.push('<p class="nbpa-batch-msg">Totals do not reconcile. Cash plus fees and credits should ' +
+                   'equal applied plus unapplied.</p>');
+        } else if (!b.customerId) {
+            h.push('<p class="nbpa-batch-msg">No customer matched this Billto.</p>');
+        } else if (!(b.cashTotal > 0)) {
+            h.push('<p class="nbpa-batch-msg">Cash for this batch is ' + money(b.cashTotal) +
+                   ', so there is no payment to create.</p>');
         }
         h.push('</div>');
 
         // table-layout is fixed and the widths are declared here, so every batch
         // table on the page lines up instead of each sizing to its own content.
-        h.push('<table>' +
+        h.push('<div class="nbpa-scroll"><table class="nbpa-table">' +
             '<colgroup>' +
-            '<col style="width:10%"><col style="width:8%"><col style="width:7%">' +
+            '<col style="width:13%"><col style="width:8%"><col style="width:8%">' +
             '<col style="width:8%"><col style="width:8%"><col style="width:7%">' +
             '<col style="width:7%"><col style="width:7%"><col style="width:7%">' +
-            '<col style="width:12%"><col style="width:19%">' +
+            '<col style="width:9%"><col style="width:18%">' +
             '</colgroup>' +
-            '<tr>' +
-            '<th>Invoice</th><th class="num">Paid Amount</th><th class="num">Fee</th>' +
-            '<th class="num">Open Balance</th>' +
-            '<th class="num">Amount Applied</th><th class="num">Under Paid</th>' +
-            '<th class="num">Over Paid</th><th class="num">Write-off</th>' +
-            '<th class="num">Collect</th>' +
-            '<th class="num">Apply Previous Overpayment?</th>' +
-            '<th>Notes</th></tr>');
+            '<thead><tr>' +
+            '<th>Invoice</th><th class="num">Paid</th><th class="num">Fee</th>' +
+            '<th class="num">Open</th><th class="num">Applied</th><th class="num">Under paid</th>' +
+            '<th class="num">Over paid</th><th class="num">Write-off</th><th class="num">Collect</th>' +
+            '<th class="num">Prior overpay</th><th>Notes</th>' +
+            '</tr></thead><tbody>');
 
         b.rows.forEach(function (r) {
-            // The box starts empty. Anything in it was typed by a person, so
-            // nothing generated ends up written to collections notes.
-            var notes = r.errors.length
-                ? '<span class="err">' + r.errors.map(esc).join('<br>') + '</span>'
-                : '<input type="text" name="custpage_note_' + (r.invoice ? r.invoice.id : '0') +
-                  '" value="" maxlength="300" ' +
-                  'style="width:100%;box-sizing:border-box;font-size:11px;padding:3px 4px;' +
-                  'border:1px solid #cfd8de;border-radius:2px;">';
+            var ok = !r.errors.length;
+
+            // Invoice cell: the number AR knows, the status word, and how it was
+            // found when that was not the Invoice # column.
+            var shown = r.invoice ? invLabel(r.invoice)
+                                  : (r.invoiceRaw || r.referenceRaw || r.cassRaw || '(blank)');
+            var via = (r.matchedBy && r.matchedBy.id !== 'invoice')
+                ? '<div>via ' + r.matchedBy.label + ' ' + esc(r[r.matchedBy.raw]) + '</div>' : '';
+            var invCell =
+                '<div class="nbpa-inv">' +
+                (r.invoice ? '<a href="' + invoiceUrl(r.invoice.id) + '" target="_blank">' + esc(shown) + '</a>'
+                           : esc(shown)) +
+                '</div>' +
+                '<div class="nbpa-sub"><span class="nbpa-tag' + (ok ? '' : ' nbpa-tag--bad') + '">' +
+                esc(CLASS_WORD[r.klass] || r.klass) + '</span> <span style="white-space:nowrap">Line ' +
+                r.lineNo + '</span>' + via + '</div>';
+
+            // Notes: errors stop the row; notices are things to look at. The text
+            // box starts empty -- anything in it was typed by a person, so nothing
+            // generated ends up written to collections notes.
+            var notes = '';
+            if (!ok) {
+                notes = '<div class="nbpa-err">' + r.errors.map(esc).join('<br>') + '</div>';
+            } else {
+                notes = (r.notices || []).map(function (n) {
+                            return '<p class="nbpa-note">' + esc(n) + '</p>';
+                        }).join('') +
+                        '<input class="nbpa-in" type="text" name="custpage_note_' + r.invoice.id +
+                        '" value="" maxlength="300" placeholder="Add a collections note" ' +
+                        'aria-label="Collections note for ' + esc(shown) + '">';
+            }
 
             // Under paid is the shortfall left on the invoice, not the clawback
             // credit that used to sit in this position.
-            var underPaid = (!r.errors.length && r.klass === CLASS.SHORT)
-                ? round2(r.openBalance - r.applyAmount) : 0;
-            var overPaid  = (!r.errors.length && r.overageAmount) ? round2(r.overageAmount) : 0;
+            var underPaid = (ok && r.klass === CLASS.SHORT) ? round2(r.openBalance - r.applyAmount) : 0;
+            var overPaid  = (ok && r.overageAmount) ? round2(r.overageAmount) : 0;
+            var isShort   = underPaid > 0;
+            var amount    = isShort ? underPaid : overPaid;
 
-            // Every variance gets the same three choices, whichever direction it
-            // went. The amount picks the default and AR moves it:
-            //   Under Paid / Over Paid -- leave it as it stands
-            //   Write-off              -- clear it (default at or under threshold)
-            //   Collect                -- chase it (default above threshold)
-            var choosable  = (!r.errors.length && r.invoice && (underPaid > 0 || overPaid > 0));
-            var isShort    = underPaid > 0;
-            var amount     = isShort ? underPaid : overPaid;
-            var dispName   = choosable ? 'custpage_disp_' + r.invoice.id : '';
             // Anything outside the threshold has no choice attached -- it simply
             // shows in its own column. Inside the threshold there are two options,
             // and which two depends on direction:
@@ -690,79 +1384,111 @@ function (serverWidget, query, file, task, runtime, url, redirect) {
             //   short pay   above 25.00   -> Under Paid, fixed
             //   overpayment 0.01 - 25.00  -> Over Paid / Collect (default C)
             //   overpayment above 25.00   -> Over Paid, fixed
-            var small      = amount <= WRITEOFF_THRESHOLD;
-            var choosable  = (!r.errors.length && r.invoice &&
-                              (underPaid > 0 || overPaid > 0) && small);
+            var choosable  = ok && r.invoice && amount > 0 && amount <= WRITEOFF_THRESHOLD;
+            var dispName   = choosable ? 'custpage_disp_' + r.invoice.id : '';
             var defaultVal = isShort ? 'W' : 'C';
 
-            function dispCell(value) {
-                if (!choosable) return '';
-                return '<label style="cursor:pointer;white-space:nowrap;">' +
+            function dispCell(value, label) {
+                return '<label class="nbpa-radio" title="' + label + '">' +
                        '<input type="radio" name="' + dispName + '" value="' + value + '"' +
-                       (value === defaultVal ? ' checked' : '') + '> ' + money(amount) + '</label>';
+                       (value === defaultVal ? ' checked' : '') + ' aria-label="' + label + ' ' +
+                       money(amount) + '"> ' + money(amount) + '</label>';
             }
 
             // The CSV value is the default; AR can override it. Editing the fee
             // changes the cash on the payment and what posts to 6875, but never
             // the amount applied to the invoice.
-            var feeCell = (!r.errors.length && r.invoice)
-                ? '<input type="text" name="custpage_fee_' + r.invoice.id + '" value="' +
-                  esc(r.feeAmt ? money(r.feeAmt) : '') + '" maxlength="12" ' +
-                  'style="width:100%;box-sizing:border-box;font-size:11px;padding:3px 4px;' +
-                  'text-align:right;border:1px solid #cfd8de;border-radius:2px;">'
+            var feeCell = (ok && r.invoice)
+                ? '<input class="nbpa-in num" type="text" name="custpage_fee_' + r.invoice.id + '" value="' +
+                  esc(r.feeAmt ? money(r.feeAmt) : '') + '" maxlength="12" inputmode="decimal" ' +
+                  'aria-label="Fee for ' + esc(shown) + '">'
                 : (r.feeAmt ? money(r.feeAmt) : '');
 
             // Only a clawback row carries a credit box. Everything else gets an
             // empty cell -- there is no previous overpayment in play.
             var creditCell = '';
-            if (!r.errors.length && r.invoice && r.klass === CLASS.CLAWBACK) {
-                var ceiling = round2(r.maxCredit || 0);
+            if (ok && r.invoice && r.klass === CLASS.CLAWBACK) {
                 creditCell =
-                    '<input type="text" name="custpage_credit_' + r.invoice.id + '" value="' +
-                    esc(money(r.creditAmount || 0)) + '" maxlength="12" ' +
-                    'style="width:100%;box-sizing:border-box;font-size:11px;padding:3px 4px;' +
-                    'text-align:right;border:1px solid #cfd8de;border-radius:2px;">' +
-                    '<div class="mut" style="font-size:10px;margin-top:2px;">max ' + money(ceiling) +
-                    (r.capped ? ' (capped)' : '') + '</div>';
+                    '<input class="nbpa-in num" type="text" name="custpage_credit_' + r.invoice.id + '" value="' +
+                    esc(money(r.creditAmount || 0)) + '" maxlength="12" inputmode="decimal" ' +
+                    'aria-label="Prior overpayment to apply for ' + esc(shown) + '">' +
+                    '<div class="nbpa-cap">max ' + money(r.maxCredit || 0) + (r.capped ? ' (capped)' : '') +
+                    '</div>';
             }
 
             h.push('<tr>' +
-                '<td>' + esc(r.invoiceRaw) + '</td>' +
-                '<td class="num">' + (r.paidAmt === null ? '--' : money(r.paidAmt)) + '</td>' +
+                '<td>' + invCell + '</td>' +
+                '<td class="num">' + (r.paidAmt === null ? '&ndash;' : money(r.paidAmt)) + '</td>' +
                 '<td class="num">' + feeCell + '</td>' +
                 '<td class="num">' + (r.openBalance ? money(r.openBalance) : '') + '</td>' +
                 '<td class="num">' + (r.applyAmount ? money(r.applyAmount) : '') + '</td>' +
-                '<td class="num">' + (isShort ? (choosable ? dispCell('U') : money(underPaid)) : '') + '</td>' +
-                '<td class="num">' + (!isShort && overPaid ? (choosable ? dispCell('O') : money(overPaid)) : '') + '</td>' +
-                '<td class="num">' + (choosable && isShort ? dispCell('W') : '') + '</td>' +
-                '<td class="num">' + (choosable && !isShort ? dispCell('C') : '') + '</td>' +
+                '<td class="num">' + (isShort ? (choosable ? dispCell('U', 'Leave under paid') : money(underPaid)) : '') + '</td>' +
+                '<td class="num">' + (!isShort && overPaid ? (choosable ? dispCell('O', 'Leave over paid') : money(overPaid)) : '') + '</td>' +
+                '<td class="num">' + (choosable && isShort ? dispCell('W', 'Write off') : '') + '</td>' +
+                '<td class="num">' + (choosable && !isShort ? dispCell('C', 'Collect') : '') + '</td>' +
                 '<td class="num">' + creditCell + '</td>' +
                 '<td>' + notes + '</td>' +
                 '</tr>');
         });
 
-        h.push('</table>');
+        h.push('</tbody></table></div></section>');
         return h.join('');
     }
 
-    function renderReview(batches, fileName) {
+    function renderReview(context, batches, rows, fileName, warnings, payloadFileId) {
         var ok  = batches.filter(function (b) { return b.committable; });
         var bad = batches.filter(function (b) { return !b.committable; });
-
         var cash = ok.reduce(function (s, b) { return round2(s + b.cashTotal); }, 0);
+        var errorRows = rows.filter(function (r) { return r.klass === CLASS.ERROR; }).length;
 
-        var h = [STYLE, '<div class="rm">'];
-        h.push('<p><strong>Deposits total: $' + money(cash) + '</strong></p>');
+        var body = [];
 
-        if (bad.length) {
-            h.push('<p class="mut">Blocked batches are listed too. Fix the source file and re-upload, ' +
-                   'or commit the good batches now and handle the rest separately &mdash; ' +
-                   'committing is per batch, so one bad row does not hold up the others.</p>');
+        if (warnings.length) {
+            body.push('<div class="nbpa-alert" role="alert"><p class="nbpa-alert-title">Lookup not fully available</p>' +
+                      '<ul>' + warnings.map(function (w) { return '<li>' + esc(w) + '</li>'; }).join('') +
+                      '</ul></div>');
         }
 
-        batches.forEach(function (b) { h.push(renderBatch(b)); });
-        h.push('</div>');
-        return h.join('');
+        body.push('<div class="nbpa-stats">' +
+            '<div class="nbpa-stat"><div class="nbpa-stat-label">Deposits total</div>' +
+                '<div class="nbpa-stat-value">$' + money(cash) + '</div></div>' +
+            '<div class="nbpa-stat"><div class="nbpa-stat-label">Payments ready</div>' +
+                '<div class="nbpa-stat-value">' + ok.length + '</div></div>' +
+            '<div class="nbpa-stat"><div class="nbpa-stat-label">Batches blocked</div>' +
+                '<div class="nbpa-stat-value">' + bad.length + '</div></div>' +
+            '<div class="nbpa-stat"><div class="nbpa-stat-label">Rows needing attention</div>' +
+                '<div class="nbpa-stat-value">' + errorRows + ' of ' + rows.length + '</div></div>' +
+            '</div>');
+
+        if (bad.length && ok.length) {
+            body.push('<div class="nbpa-info"><strong>Creating payments is per batch.</strong> ' +
+                      'You can create the ready ones now and fix the blocked ones in the file later. ' +
+                      'One bad row does not hold up the others.</div>');
+        }
+
+        batches.forEach(function (b) { body.push(renderBatch(b)); });
+
+        if (ok.length) {
+            body.push('<div class="nbpa-bar">' +
+                '<button type="button" class="nbpa-btn nbpa-btn--primary" data-busy="Submitting\u2026" ' +
+                'onclick="nbpaSubmit(this)">Create ' + ok.length + ' payment' + (ok.length === 1 ? '' : 's') +
+                '</button>' +
+                '<span class="nbpa-bar-total">Deposits total<b>$' + money(cash) + '</b></span>' +
+                '<a class="nbpa-btn nbpa-btn--ghost" href="' + selfUrl({}) + '">Start over</a>' +
+                '</div>');
+        } else {
+            body.push(alertBox('Nothing can be created from this file',
+                               'Fix the rows flagged above and drop the corrected file again.'));
+            body.push('<div class="nbpa-actions"><a class="nbpa-btn nbpa-btn--secondary" href="' +
+                      selfUrl({}) + '">Upload a corrected file</a></div>');
+        }
+
+        writeHtml(context, page({
+            title: 'Review and create payments',
+            lead:  esc(fileName) + ' &middot; ' + rows.length + ' row' + (rows.length === 1 ? '' : 's') +
+                   ' &middot; ' + batches.length + ' batch' + (batches.length === 1 ? '' : 'es'),
+            body:  body.join('')
+        }), { custpage_action: 'commit', custpage_payload: payloadFileId });
     }
 
     // --------------------------------------------------------------------
@@ -791,8 +1517,13 @@ function (serverWidget, query, file, task, runtime, url, redirect) {
                     lines: b.rows.map(function (r) {
                         return {
                             klass:           r.klass,
+                            lineNo:          r.lineNo,
                             invoiceId:       r.invoice.id,
                             invoiceTranId:   r.invoice.tranid,
+                            matchedBy:       r.matchedBy ? r.matchedBy.id : null,
+                            invoiceRaw:      r.invoiceRaw,
+                            referenceRaw:    r.referenceRaw,
+                            cassRaw:         r.cassRaw,
                             paidAmt:         r.paidAmt,
                             openBalance:     r.openBalance || 0,
                             feeAmount:       r.feeAmt || 0,
@@ -819,14 +1550,19 @@ function (serverWidget, query, file, task, runtime, url, redirect) {
      * The Map/Reduce is asynchronous, so a batch that is not found is far more
      * likely to still be queued than to have failed -- worded accordingly.
      */
-    function renderStatus(payloadId) {
+    function renderStatus(context, payloadId) {
         var payload;
         try {
             payload = JSON.parse(file.load({ id: payloadId }).getContents());
         } catch (e) {
-            return STYLE + '<div class="rm"><p class="err">Could not read the saved batch file ' +
-                   esc(payloadId) + '. Check the Map/Reduce status page directly.</p>' +
-                   '<p><a class="btn" href="' + selfUrl({}) + '">Apply another remittance</a></p></div>';
+            writeHtml(context, page({
+                title: 'Result unavailable',
+                body:  alertBox('We could not read the saved batch file',
+                                'File ' + payloadId + ' did not load. Check the Map/Reduce status page directly.') +
+                       '<div class="nbpa-actions"><a class="nbpa-btn nbpa-btn--secondary" href="' + selfUrl({}) +
+                       '">Apply another remittance</a></div>'
+            }));
+            return;
         }
 
         var batches = payload.batches || [];
@@ -847,50 +1583,50 @@ function (serverWidget, query, file, task, runtime, url, redirect) {
         }
 
         var done = wanted.filter(function (x) { return found[x]; }).length;
-        var h = [STYLE, '<div class="rm">'];
+        var title, lead;
 
         if (done === wanted.length) {
-            h.push('<p><strong>Done.</strong> ' + done + ' payment' + (done === 1 ? '' : 's') +
-                   ' created.</p>');
+            title = 'Done.';
+            lead  = done + ' payment' + (done === 1 ? '' : 's') + ' created. Open each one below to check it.';
         } else if (done === 0) {
-            h.push('<p><strong>Still working.</strong> None of the ' + wanted.length +
-                   ' payment(s) have appeared yet. This is normal for the first minute or so &mdash; ' +
-                   'check again shortly.</p>');
+            title = 'Still working.';
+            lead  = 'None of the ' + wanted.length + ' payment' + (wanted.length === 1 ? ' has' : 's have') +
+                    ' appeared yet. That is normal for the first minute or so. Check again shortly.';
         } else {
-            h.push('<p><strong>Partly done.</strong> ' + done + ' of ' + wanted.length +
-                   ' payment(s) created so far. Check again in a moment; if the count stops ' +
-                   'moving, open the Map/Reduce status page.</p>');
+            title = 'Partly done.';
+            lead  = done + ' of ' + wanted.length + ' payments created so far. Check again in a moment. ' +
+                    'If the count stops moving, open the Map/Reduce status page.';
         }
 
+        var body = [];
         if (wanted.length) {
-            h.push('<table>' +
-                   '<colgroup><col style="width:25%"><col style="width:35%">' +
-                   '<col style="width:15%"><col style="width:25%"></colgroup>' +
-                   '<tr><th>Customer</th><th>Batch</th><th class="num">Cash</th>' +
-                   '<th>Payment</th></tr>');
+            body.push('<div class="nbpa-scroll"><table class="nbpa-table" style="min-width:640px">' +
+                      '<colgroup><col style="width:22%"><col style="width:38%">' +
+                      '<col style="width:15%"><col style="width:25%"></colgroup>' +
+                      '<thead><tr><th>Customer</th><th>Batch</th><th class="num">Cash</th>' +
+                      '<th>Payment</th></tr></thead><tbody>');
             batches.forEach(function (b) {
                 var p = found[b.externalId];
-                h.push('<tr>' +
-                    '<td>' + esc(b.billto) + '</td>' +
-                    '<td><span class="mut">' + esc(b.externalId) + '</span></td>' +
+                body.push('<tr>' +
+                    '<td class="nbpa-inv">' + esc(b.billto) + '</td>' +
+                    '<td>' + esc(b.externalId) + '</td>' +
                     '<td class="num">' + money(b.cashTotal) + '</td>' +
                     '<td>' + (p
-                        ? '<a href="' + paymentUrl(p.id) + '" target="_blank" style="color:#36677D;">' +
-                          esc(p.tranid) + '</a>'
-                        : '<span class="mut">pending</span>') +
+                        ? '<a href="' + paymentUrl(p.id) + '" target="_blank">' + esc(p.tranid) + '</a>'
+                        : '<span class="nbpa-tag">Pending</span>') +
                     '</td></tr>');
             });
-            h.push('</table>');
+            body.push('</tbody></table></div>');
         }
 
-        h.push('<p>' +
-               (done === wanted.length ? '' :
-                '<a class="btn" href="' + selfUrl({ action: 'status', payload: payloadId }) +
-                '">Check again</a>') +
-               '<a class="btn sec" href="' + selfUrl({}) + '">Apply another remittance</a></p>');
+        body.push('<div class="nbpa-actions">' +
+                  (done === wanted.length ? '' :
+                   '<a class="nbpa-btn nbpa-btn--primary" href="' +
+                   selfUrl({ action: 'status', payload: payloadId }) + '">Check again</a>') +
+                  '<a class="nbpa-btn nbpa-btn--' + (done === wanted.length ? 'primary' : 'secondary') +
+                  '" href="' + selfUrl({}) + '">Apply another remittance</a></div>');
 
-        h.push('</div>');
-        return h.join('');
+        writeHtml(context, page({ title: title, lead: esc(lead), body: body.join('') }));
     }
 
     // --------------------------------------------------------------------
@@ -1007,66 +1743,32 @@ function (serverWidget, query, file, task, runtime, url, redirect) {
     // Request handling
     // --------------------------------------------------------------------
 
-    function renderUpload(form, message, isError) {
-        if (message) {
-            var f = form.addField({
-                id: 'custpage_msg', type: serverWidget.FieldType.INLINEHTML, label: ' '
-            });
-            f.defaultValue = STYLE + '<div class="rm"><p class="' + (isError ? 'err' : 'mut') +
-                             '"><strong>' + esc(message) + '</strong></p></div>';
-        }
-
-        form.addField({
-            id: 'custpage_file', type: serverWidget.FieldType.FILE, label: 'Remittance CSV'
-        }).isMandatory = true;
-
-        form.addField({
-            id: 'custpage_action', type: serverWidget.FieldType.TEXT, label: 'Action'
-        }).updateDisplayType({ displayType: serverWidget.FieldDisplayType.HIDDEN }).defaultValue = 'analyze';
-
-        form.addSubmitButton({ label: 'Look Up' });
-    }
-
     function onRequest(context) {
-        if (context.request.method === 'GET') {
-            var gp = context.request.parameters;
+        var params = context.request.parameters;
 
-            if (gp.action === 'status' && gp.payload) {
-                var sf = serverWidget.createForm({ title: 'Payment Application' });
-                var sfld = sf.addField({
-                    id: 'custpage_status', type: serverWidget.FieldType.INLINEHTML, label: ' '
-                });
-                sfld.defaultValue = renderStatus(gp.payload);
-                context.response.writePage(sf);
+        if (context.request.method === 'GET') {
+            if (params.action === 'status' && params.payload) {
+                renderStatus(context, params.payload);
                 return;
             }
-
-            var form = serverWidget.createForm({ title: 'Payment Application' });
-            renderUpload(form,
-                'Upload a formatted remittance CSV. Nothing is written until you review and commit.',
-                false);
-            context.response.writePage(form);
+            renderUpload(context);
             return;
         }
 
-        var action = context.request.parameters.custpage_action || 'analyze';
+        var action = params.custpage_action || 'analyze';
 
         // ---- Commit: queue the Map/Reduce -------------------------------
         if (action === 'commit') {
-            var payloadId = context.request.parameters.custpage_payload;
+            var payloadId = params.custpage_payload;
 
             // The payload was written during analyse, before AR saw the screen.
             // Merge in whatever they chose and write a final payload, so the file
             // the Map/Reduce reads is the one that matches what was on screen.
-            // Dispositions do not touch amounts, so nothing needs re-validating.
             try {
-                payloadId = applyDispositions(payloadId, context.request.parameters);
+                payloadId = applyDispositions(payloadId, params);
             } catch (e) {
-                var pf2 = serverWidget.createForm({ title: 'Payment Application' });
-                renderUpload(pf2,
-                    'Could not save the collect / write-off choices: ' + e.message +
-                    ' -- nothing was submitted. Upload the file again.', true);
-                context.response.writePage(pf2);
+                renderUpload(context, 'Nothing was submitted',
+                    'We could not save your choices: ' + e.message + '. Drop the file again to start over.');
                 return;
             }
 
@@ -1077,98 +1779,67 @@ function (serverWidget, query, file, task, runtime, url, redirect) {
                 custscript_remmr_payload: payloadId
             };
 
-            var taskId;
             try {
-                taskId = mrTask.submit();
+                mrTask.submit();
             } catch (e) {
-                var ef = serverWidget.createForm({ title: 'Payment Application' });
-                renderUpload(ef,
-                    'Could not queue the apply job: ' + e.message +
-                    ' -- the Map/Reduce deployment may already be running. Try again shortly.', true);
-                context.response.writePage(ef);
+                renderUpload(context, 'The payments were not queued',
+                    'We could not queue the apply job: ' + e.message +
+                    '. The Map/Reduce may already be running. Try again in a few minutes.');
                 return;
             }
 
-            var done = serverWidget.createForm({ title: 'Payment Application' });
-            var df = done.addField({
-                id: 'custpage_done', type: serverWidget.FieldType.INLINEHTML, label: ' '
-            });
-            df.defaultValue = STYLE + '<div class="rm">' +
-                '<p><strong>Submitted.</strong> Payments are being created now.</p>' +
-                '<p>' +
-                '<a class="btn" href="' + selfUrl({ action: 'status', payload: payloadId }) +
-                '">See the result</a>' +
-                '<a class="btn sec" href="' + selfUrl({}) + '">Apply another remittance</a>' +
-                '</p></div>';
-            context.response.writePage(done);
+            writeHtml(context, page({
+                title: 'Submitted.',
+                lead:  'We are creating the payments now. It usually takes a minute or two.',
+                body:  '<div class="nbpa-actions">' +
+                       '<a class="nbpa-btn nbpa-btn--primary" href="' +
+                       selfUrl({ action: 'status', payload: payloadId }) + '">See the result</a>' +
+                       '<a class="nbpa-btn nbpa-btn--secondary" href="' + selfUrl({}) +
+                       '">Apply another remittance</a></div>'
+            }));
             return;
         }
 
         // ---- Analyze ----------------------------------------------------
-        var form = serverWidget.createForm({ title: 'Payment Application' });
-
+        // The browser posts the file as text. A NetSuite file field is still
+        // honoured if one is ever posted, so an old bookmarked form keeps working.
         var uploaded = context.request.files ? context.request.files.custpage_file : null;
-        if (!uploaded) {
-            renderUpload(form, 'No file received. Choose a CSV and try again.', true);
-            context.response.writePage(form);
+        var text     = uploaded ? uploaded.getContents() : (params.custpage_csvtext || '');
+        var fileName = uploaded ? uploaded.name : (params.custpage_csvname || 'remittance.csv');
+
+        if (!text) {
+            renderUpload(context, 'No file received', 'Drop a remittance CSV and try again.');
+            return;
+        }
+        if (text.length > MAX_CSV_BYTES) {
+            renderUpload(context, 'That file is too large',
+                         'A remittance CSV is a few KB. Check you picked the right file.');
             return;
         }
 
-        var rows, batches, payloadFileId;
+        var rows, batches, payloadFileId, warnings = [];
         try {
-            rows    = readCsv(uploaded);
+            rows = readCsv(text);
             if (!rows.length) throw new Error('No data rows found below the header.');
 
-            rows    = classify(rows);
+            rows    = classify(rows, warnings);
             batches = buildBatches(rows);
 
-            var payload = toPayload(batches, uploaded.name);
             var pf = file.create({
                 name:     'remittance-resolved-' + new Date().getTime() + '.json',
                 fileType: file.Type.JSON,
-                contents: JSON.stringify(payload),
+                contents: JSON.stringify(toPayload(batches, fileName)),
                 folder:   folderId()
             });
             payloadFileId = pf.save();
 
         } catch (e) {
             log.error({ title: 'Analysis failed', details: e.name + ': ' + e.message });
-            renderUpload(form, e.message, true);
-            context.response.writePage(form);
+            renderUpload(context, 'We could not read ' + fileName, e.message);
             return;
         }
 
-        var review = form.addField({
-            id: 'custpage_review', type: serverWidget.FieldType.INLINEHTML, label: ' '
-        });
-        review.defaultValue = renderReview(batches, uploaded.name);
-
-        form.addField({
-            id: 'custpage_action', type: serverWidget.FieldType.TEXT, label: 'Action'
-        }).updateDisplayType({ displayType: serverWidget.FieldDisplayType.HIDDEN }).defaultValue = 'commit';
-
-        form.addField({
-            id: 'custpage_payload', type: serverWidget.FieldType.TEXT, label: 'Payload'
-        }).updateDisplayType({ displayType: serverWidget.FieldDisplayType.HIDDEN })
-          .defaultValue = String(payloadFileId);
-
-        var committable = batches.filter(function (b) { return b.committable; }).length;
-        if (committable) {
-            // One payment per committable batch, so the batch count is the
-            // payment count -- label it in the terms AR actually thinks in.
-            form.addSubmitButton({
-                label: 'Create ' + committable + ' Payment' + (committable === 1 ? '' : 's')
-            });
-        } else {
-            var nf = form.addField({
-                id: 'custpage_nocommit', type: serverWidget.FieldType.INLINEHTML, label: ' '
-            });
-            nf.defaultValue = STYLE +
-                '<div class="rm"><p class="err"><strong>Nothing can be committed from this file.</strong> ' +
-                'Fix the rows flagged above and upload again.</p></div>';
-        }
-
-        context.response.writePage(form);
+        renderReview(context, batches, rows, fileName, warnings, payloadFileId);
     }
 
     return { onRequest: onRequest };
