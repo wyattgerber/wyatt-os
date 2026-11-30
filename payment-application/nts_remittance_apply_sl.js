@@ -1149,14 +1149,41 @@ function (serverWidget, query, file, task, runtime, url) {
             }
         }
 
-        // NetSuite's own page title repeats the heading. Hide it by its text,
-        // which is stable, rather than by class names, which vary by theme.
-        var heads = document.querySelectorAll('h1');
+        // NetSuite's own page title repeats the heading, and its grey band
+        // leaves a strip above the page. Find it by its text (stable, unlike
+        // class names) and hide the largest block around it that does not also
+        // hold this page -- the whole title area, band and padding included.
+        var heads = document.querySelectorAll('h1,h2,div,span');
         for (var j = 0; j < heads.length; j++) {
             var hd = heads[j];
-            if (root.contains(hd) || hd.textContent.replace(/\s+/g, ' ').trim() !== cfg.nsTitle) continue;
-            var box = (hd.closest && (hd.closest('.uir-page-title') || hd.closest('.uir-page-title-firstline'))) || hd;
+            if (hd.children.length || root.contains(hd) ||
+                hd.textContent.replace(/\s+/g, ' ').trim() !== cfg.nsTitle) continue;
+            var box = hd;
+            while (box.parentNode && box.parentNode !== document.body && !box.parentNode.contains(root)) {
+                box = box.parentNode;
+            }
             box.style.display = 'none';
+        }
+
+        // Then anything else stacked above the page that shows nothing -- empty
+        // button bars, spacer rows -- and the top padding of the containers
+        // around us, so the page starts at the top of the window. Hidden
+        // inputs inside a hidden block still submit, so this is safe.
+        for (var a = 0; a < ancestors.length; a++) {
+            var anc = ancestors[a];
+            anc.style.paddingTop = '0';
+            anc.style.marginTop = '0';
+            for (var sib = anc.previousElementSibling; sib; sib = sib.previousElementSibling) {
+                if (/^(SCRIPT|STYLE|LINK|META|INPUT)$/.test(sib.tagName)) continue;
+                // Only strips that take up space in the flow; popup and
+                // overlay holders sit out of it and must be left alone.
+                var pos = window.getComputedStyle(sib).position;
+                if (!sib.offsetHeight || pos === 'fixed' || pos === 'absolute') continue;
+                if (sib.contains(root) || sib.textContent.replace(/\s/g, '') ||
+                    sib.querySelector('img,svg,canvas,iframe,select,textarea,button,' +
+                                      'input:not([type=hidden])')) continue;
+                sib.style.display = 'none';
+            }
         }
 
         // ---- Theme ------------------------------------------------------
