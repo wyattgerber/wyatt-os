@@ -706,7 +706,7 @@ function (serverWidget, query, file, task, runtime, url) {
                                   .map(function (o) { return o.lineNo; });
                 r.errors.push('Invoice ' + invLabel(r.invoice) + ' is also on line' +
                               (others.length > 1 ? 's ' : ' ') + others.join(', ') +
-                              '. Combine the rows into one, or remove the extra.');
+                              ' of the file. Combine the rows into one, or remove the extra.');
             });
         });
 
@@ -1580,8 +1580,7 @@ function (serverWidget, query, file, task, runtime, url) {
                            : esc(shown)) +
                 '</div>' +
                 '<div class="nbpa-sub"><span class="nbpa-tag' + (ok ? '' : ' nbpa-tag--bad') + '">' +
-                esc(CLASS_WORD[r.klass] || r.klass) + '</span> <span style="white-space:nowrap">Line ' +
-                r.lineNo + '</span>' + via + '</div>';
+                esc(CLASS_WORD[r.klass] || r.klass) + '</span>' + via + '</div>';
 
             // Notes: errors stop the row; notices are things to look at. The text
             // box starts empty -- anything in it was typed by a person, so nothing
@@ -1967,6 +1966,34 @@ function (serverWidget, query, file, task, runtime, url) {
         return id;
     }
 
+    /**
+     * What to tell AR when the Map/Reduce will not queue. Nothing has been
+     * written to the ledger at this point -- only the payload file -- so every
+     * branch can say so plainly.
+     *
+     * A permission error means the role running this Suitelet may not start
+     * scripts. The fix is on the Suitelet's deployment (Execute As Role), not
+     * in this code; see the README.
+     */
+    function queueErrorMessage(e) {
+        var name = String(e.name || ''), msg = String(e.message || '');
+
+        if (name === 'INSUFFICIENT_PERMISSION' || /permission/i.test(msg)) {
+            return 'Your NetSuite role is not allowed to start the job that creates the payments, ' +
+                   'so nothing was created. A NetSuite administrator needs to set "Execute As Role" ' +
+                   'on this page\'s script deployment. Once that is done, drop the file again.';
+        }
+        if (/ALREADY_RUNNING|NO_DEPLOYMENTS_AVAILABLE|FAILED_TO_SUBMIT_JOB/i.test(name) ||
+            /already (running|queued|in progress)/i.test(msg)) {
+            return 'The job that creates payments is already running from another submission, ' +
+                   'so nothing new was created. Wait a few minutes and drop the file again. ' +
+                   'Any batch that was already created is skipped, never duplicated.';
+        }
+        return 'We could not start the job that creates the payments (' + msg + '), so nothing ' +
+               'was created. Drop the file again to retry. If it keeps happening, send this ' +
+               'message to your NetSuite administrator.';
+    }
+
     // --------------------------------------------------------------------
     // Request handling
     // --------------------------------------------------------------------
@@ -2010,9 +2037,13 @@ function (serverWidget, query, file, task, runtime, url) {
             try {
                 mrTask.submit();
             } catch (e) {
-                renderUpload(context, 'The payments were not queued',
-                    'We could not queue the apply job: ' + e.message +
-                    '. The Map/Reduce may already be running. Try again in a few minutes.');
+                var who = runtime.getCurrentUser();
+                log.error({
+                    title: 'Could not queue the Map/Reduce',
+                    details: e.name + ': ' + e.message + ' | user ' + who.id + ', role ' + who.roleId +
+                             ' | final payload file ' + payloadId + ' (nothing was created)'
+                });
+                renderUpload(context, 'The payments were not created', queueErrorMessage(e));
                 return;
             }
 
