@@ -879,21 +879,30 @@ progress{width:220px;height:8px;accent-color:var(--nb-red)}
 
 /* grid */
 .tablewrap{max-height:72vh;overflow:auto;border:1px solid var(--border-subtle)}
-table.grid{border-collapse:separate;border-spacing:0;width:100%;background:var(--bg-1)}
-.grid th{position:sticky;top:0;z-index:1;background:var(--bg-2);color:var(--fg-1);text-align:left;vertical-align:bottom;white-space:nowrap;
-         font:400 13px/1.3 var(--font-display);letter-spacing:.06em;text-transform:uppercase;padding:var(--space-3);border-bottom:1px solid var(--border-subtle)}
-.grid td{padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--border-subtle);vertical-align:middle;color:var(--fg-1)}
+/* Fixed layout. On the upload grids the script sizes each column (layoutCols): set widths for checkboxes, amounts,
+   status, date and state; the text columns share what is left, the note the most. The grid then fits the page and
+   text wraps inside its column; on a screen too narrow for the minimum widths the box scrolls sideways instead. */
+table.grid{border-collapse:separate;border-spacing:0;width:100%;table-layout:fixed;background:var(--bg-1)}
+.grid th{position:sticky;top:0;z-index:1;background:var(--bg-2);color:var(--fg-1);text-align:left;vertical-align:bottom;
+         font:400 11px/1.25 var(--font-display);letter-spacing:.05em;text-transform:uppercase;padding:var(--space-3) var(--space-2);
+         border-bottom:1px solid var(--border-subtle)}
+.grid td{padding:var(--space-2);border-bottom:1px solid var(--border-subtle);vertical-align:top;color:var(--fg-1);font-size:13px;overflow-wrap:break-word}
+.grid td > select,.grid td > input[type=date]{width:100%;padding-left:6px;padding-right:4px}
+.afile{white-space:nowrap}
 .grid tbody tr:hover td{background:var(--row-hover)}
-.grid .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.grid .num{text-align:right;font-variant-numeric:tabular-nums} .grid td.num{white-space:nowrap}
 .grid .ctr{text-align:center}
 .grid td:first-child{border-left:4px solid transparent}
 select,input[type=text],input[type=date]{font:inherit;color:var(--fg-1);background:var(--bg-1);padding:6px var(--space-2);
   border:1px solid var(--border-control);border-radius:var(--radius-1);max-width:100%}
 select:disabled,input:disabled{background:var(--bg-2);color:var(--fg-3)}
-input.note{width:100%;min-width:260px}
-.curnote{color:var(--fg-2);font-size:13px;min-width:200px;max-width:340px;white-space:pre-wrap;word-break:break-word}
-.curstat{color:var(--fg-2);white-space:nowrap}
-.state{white-space:nowrap;font-weight:700}
+/* the note being added: wraps onto as many lines as it needs, so the whole note is always visible */
+textarea.note{display:block;width:100%;min-height:34px;resize:none;overflow:hidden;font:inherit;line-height:1.4;color:var(--fg-1);background:var(--bg-1);
+              padding:6px var(--space-2);border:1px solid var(--border-control);border-radius:var(--radius-1)}
+.curnote{color:var(--fg-2);font-size:13px;white-space:pre-wrap}
+.curstat{color:var(--fg-2)}
+.state{font-weight:700}
+.grid td.ctr input[type=checkbox]{margin-top:9px}
 
 tr[data-state=pick] td,tr[data-state=dup] td,tr[data-state=failed] td,tr[data-state=dupinv] td,tr[data-state=badicg] td{background:var(--bad-tint)}
 tr[data-state=pick] td:first-child,tr[data-state=dup] td:first-child,tr[data-state=failed] td:first-child,
@@ -909,7 +918,7 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
 
 /* attachment drop cells */
 .afile{border:1px dashed var(--border-control);border-radius:var(--radius-1);padding:var(--space-2) var(--space-3);font-size:13px;color:var(--fg-2);
-       cursor:pointer;text-align:center;min-width:160px;background:var(--bg-1)}
+       cursor:pointer;text-align:center;background:var(--bg-1)}
 .afile+.afile{margin-top:var(--space-1)}
 .afile.over{border:2px solid var(--nb-red);background:var(--bg-2)}
 .afile.off{border-color:var(--border-subtle);color:var(--fg-3);cursor:default;background:transparent}
@@ -922,6 +931,7 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
   .masthead{padding:var(--space-4);flex-wrap:wrap} .masthead h1{font-size:28px}
   .tabs{padding:0 var(--space-4);gap:var(--space-5);overflow-x:auto} main{padding:var(--space-4)}
 }
+@media (max-width:1500px){ main{padding-left:var(--space-4);padding-right:var(--space-4)} }
 </style></head>
 <body>
 <header class="masthead">
@@ -1368,9 +1378,9 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
     var resetBtn = el('button',{type:'button',className:'btn ghost',text:'Start over'});
     var prog = el('progress',{value:0,max:1}); prog.hidden = true;
     var applyMsg = el('span',{className:'applymsg'});
-    var thead = el('thead'), tb = el('tbody');
-    var work = el('div',{},[chips, el('div',{className:'bar'},[applyBtn,dlBtn,resetBtn,prog,applyMsg]),
-      el('div',{className:'tablewrap'},[el('table',{className:'grid'},[thead,tb])])]);
+    var cols = el('colgroup'), thead = el('thead'), tb = el('tbody'), table = el('table',{className:'grid'},[cols,thead,tb]);
+    var wrap = el('div',{className:'tablewrap'},[table]), colSpec = [];
+    var work = el('div',{},[chips, el('div',{className:'bar'},[applyBtn,dlBtn,resetBtn,prog,applyMsg]), wrap]);
     work.hidden = true;
     [msg, drop, pick, work].forEach(function(n){ root.appendChild(n); });
 
@@ -1504,8 +1514,9 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
     function attachTotal(r){ return (r.attachments||[]).reduce(function(s,a){ return s+a.size; },0); }
     function renderFileCell(r){
       var c = r.fileCell; c.innerHTML='';
-      var word = maxFiles>1 ? 'files' : 'a file';
-      if(!(r.sendBD || r.resendInv)){ c.appendChild(el('div',{className:'afile off',text:'Attach '+word+' to send with the invoice'})); return; }
+      var word = maxFiles>1 ? 'Attach files' : 'Attach file';
+      var why = 'Sent with the balance due notice or the resent invoice';
+      if(!(r.sendBD || r.resendInv)){ c.appendChild(el('div',{className:'afile off',text:word,title:'Tick Send balance due or Resend invoice first'})); return; }
       r.attachments.forEach(function(a,i){
         var x = el('button',{type:'button',className:'x',text:'x',title:'Remove',attrs:{'aria-label':'Remove '+a.name}});
         x.onclick=function(){ r.attachments.splice(i,1); renderFileCell(r); };
@@ -1515,7 +1526,7 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
         if(maxFiles>1) c.appendChild(el('span',{className:'hint',text:'Maximum of '+maxFiles+' files'}));
         return;
       }
-      var z = el('div',{className:'afile',tabIndex:0,attrs:{role:'button'},text: r.attachments.length ? 'Add more files' : 'Attach '+word+' to send with the invoice'});
+      var z = el('div',{className:'afile',tabIndex:0,attrs:{role:'button'},text: r.attachments.length ? 'Add more' : word, title:why});
       var inp = el('input',{type:'file',multiple:maxFiles>1,accept:'.pdf,.jpg,.jpeg,.png,.doc,.docx,.xls,.xlsx'}); inp.hidden = true;
       z.onclick=function(){ inp.click(); };
       z.onkeydown=function(e){ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); inp.click(); } };
@@ -1555,12 +1566,14 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
     // ---------- grid ----------
     function build(){
       work.hidden = false;
-      var heads = [['Skip','ctr'],[keyName()+' (file)'],['Invoice'],['Bill-To'],['Open amount','num']];
-      if(hasBilled) heads.push([P.billedHead,'num']);
-      heads.push(['Current note'],[append ? 'Note to add' : 'New note'],['Current status'],['New status']);
-      if(B.hasPayDate) heads.push(['Promised to pay']);
-      heads.push(['State'],['Send balance due','ctr'],['Resend invoice','ctr'],[maxFiles>1 ? 'Attachments' : 'Attachment']);
-      thead.innerHTML='';
+      // [header, class, fixed px] or [header, class, 0, share of the rest, minimum px]
+      var heads = [['Skip','ctr',40],[keyName()+' (file)','',0,7,66],['Invoice','',0,7,66],['Bill-To','',0,7,66],['Open amount','num',84]];
+      if(hasBilled) heads.push([P.billedHead,'num',84]);
+      heads.push(['Current note','',0,13,100],[append ? 'Note to add' : 'New note','',0,22,160],['Current status','',0,8,70],['New status','',164]);
+      if(B.hasPayDate) heads.push(['Promised to pay','',138]);
+      heads.push(['State','',76],['Send balance due','ctr',72],['Resend invoice','ctr',72],[maxFiles>1 ? 'Attachments' : 'Attachment','',104]);
+      colSpec = heads; cols.innerHTML=''; thead.innerHTML='';
+      heads.forEach(function(){ cols.appendChild(el('col')); });
       thead.appendChild(el('tr',{},heads.map(function(h){ return el('th',{className:h[1]||'',text:h[0],attrs:{scope:'col'}}); })));
 
       tb.innerHTML='';
@@ -1591,9 +1604,16 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
         };
         fillInvoiceCells(r);
 
-        var ni = el('input',{type:'text',className:'note',value:r.notes,
-                             title: append ? 'Added below the invoice\'s existing note' : 'Replaces the invoice\'s note'});
-        ni.oninput=function(){ r.notes=ni.value; refresh(); };
+        // The note is ONE line in the invoice's notes field, so Enter is ignored and pasted line breaks become spaces;
+        // the box still wraps the text onto as many visual lines as it needs.
+        var ni = el('textarea',{className:'note',rows:1,value:r.notes,
+                                title: append ? 'Added below the invoice\'s existing note' : 'Replaces the invoice\'s note'});
+        ni.onkeydown=function(e){ if(e.key==='Enter') e.preventDefault(); };
+        ni.oninput=function(){
+          if(/[\r\n]/.test(ni.value)) ni.value = ni.value.replace(/\s*[\r\n]+\s*/g,' ');
+          r.notes=ni.value; fitNote(ni); refresh();
+        };
+        r.noteBox = ni;
 
         var sel = el('select'); sel.appendChild(el('option',{value:'',text:'Select'}));
         B.statuses.forEach(function(s){ sel.appendChild(el('option',{value:s.id,text:s.name})); });
@@ -1619,7 +1639,43 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
         tb.appendChild(tr);
       });
       refresh();
+      refit();
     }
+    // Column widths in px from colSpec and the space the grid has. Shares below their minimum are held at it
+    // and the rest is shared again among the others.
+    function layoutCols(){
+      var avail = wrap.clientWidth; if(!avail || !colSpec.length) return;           // tab not on screen
+      var fixed = 0, w = colSpec.map(function(h){ fixed += h[2]; return h[2]; });
+      var flex = colSpec.map(function(h,i){ return h[2] ? -1 : i; }).filter(function(i){ return i>=0; });
+      var space = avail - fixed, pinned = {};
+      for(var pass=0; pass<flex.length; pass++){
+        var left = space, weight = 0;
+        flex.forEach(function(i){ if(pinned[i]) left -= colSpec[i][4]; else weight += colSpec[i][3]; });
+        var again = false;
+        flex.forEach(function(i){
+          if(pinned[i]){ w[i] = colSpec[i][4]; return; }
+          w[i] = Math.floor(Math.max(0,left) * colSpec[i][3] / weight);
+          if(w[i] < colSpec[i][4]){ pinned[i] = true; again = true; }
+        });
+        if(!again) break;
+      }
+      flex.forEach(function(i){ if(pinned[i]) w[i] = colSpec[i][4]; });
+      var total = 0;
+      Array.prototype.forEach.call(cols.children, function(c,i){ c.style.width = w[i]+'px'; total += w[i]; });
+      table.style.width = Math.max(total, avail)+'px';
+    }
+    // Grow each note box to fit its text. Boxes that are not on screen (filtered row, other tab) measure as 0,
+    // so they are skipped and fitted again when shown. All boxes are measured in one pass: writes, reads, writes.
+    function fitNote(t){ if(!t.offsetParent) return; t.style.height='auto'; t.style.height=(t.scrollHeight+2)+'px'; }
+    function fitAllNotes(){
+      var boxes = rows.map(function(r){ return r.noteBox; }).filter(function(t){ return t && t.offsetParent; });
+      boxes.forEach(function(t){ t.style.height='auto'; });
+      var hs = boxes.map(function(t){ return t.scrollHeight; });
+      boxes.forEach(function(t,i){ t.style.height=(hs[i]+2)+'px'; });
+    }
+    // A vertical scrollbar that appears once the notes have grown narrows the box, so size the columns again then.
+    function refit(){ var w0 = wrap.clientWidth; layoutCols(); fitAllNotes(); if(wrap.clientWidth !== w0){ layoutCols(); fitAllNotes(); } }
+    window.addEventListener('resize', refit);
 
     function fillInvoiceCells(r){
       r.invCell.innerHTML='';
@@ -1670,7 +1726,7 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
       .forEach(function(c){
         if(c[0]!=='problem' && !c[2]) return;
         var d = el('button',{type:'button',className:'chip '+c[3],attrs:{'aria-pressed':String(filter===c[0])}},[el('b',{text:String(c[2])}),c[1]]);
-        d.onclick=function(){ filter = (filter===c[0]) ? '' : c[0]; refresh(); };
+        d.onclick=function(){ filter = (filter===c[0]) ? '' : c[0]; refresh(); fitAllNotes(); };
         chips.appendChild(d);
       });
       var sends = rows.filter(function(r){ return stateOf(r,dups)==='ready' && r.sendBD; }).length;
@@ -1787,6 +1843,7 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
       if(rows.length && lastGrid) ingest(lastGrid);
     }
     if(P.lookup){ byExt.onchange = chooseBy; byRef.onchange = chooseBy; }
+    return { refit: refit };
   }
 
   // ===================================================================
@@ -1983,19 +2040,19 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
   // TABS
   // ===================================================================
   var TAB_DEFS = {
-    notes: {label:'Notes upload', make:function(root){ StatusTool(root,{
+    notes: {label:'Notes upload', make:function(root){ return StatusTool(root,{
       key:'notes', scope:'all', lookup:true, raw:false, title:'Notes upload',
       intro:'Any customer. Drop a status file, review the matches, then apply notes, statuses and pay dates to open invoices.',
       dropHint:'.xlsx or .csv. Columns: Invoice # (or Reference #, to fit the choice above), Collections Notes, Collections Status, Promised to Pay Date.',
       billedHead:'Amount billed (file)', csvName:'collections_notes_exceptions.csv'}); }},
-    cat: {label:'CAT status upload', make:function(root){ StatusTool(root,{
+    cat: {label:'CAT status upload', make:function(root){ return StatusTool(root,{
       key:'cat', scope:'cat', lookup:false, raw:true, refName:'CASS #', title:'CAT status upload',
       intro:'Invoices under the CAT parent customer only. Takes the raw CASS export as it comes, or the formatted notes file.',
       dropHint:'The raw CASS export (.zip, .tsv or .xlsx) or the formatted notes file (Invoice/Pro Number, Notes, Status).',
       billedHead:'Amount billed (CASS)', csvName:'status_upload_exceptions.csv'}); }},
     icg: {label:'ICG # import', make:function(root){ IcgTool(root); }}
   };
-  var tabBtns = {}, panels = {};
+  var tabBtns = {}, panels = {}, tools = {};
   B.tabs.forEach(function(t){
     var btn = el('button',{type:'button',className:'tab',id:'tab-'+t,text:TAB_DEFS[t].label,
                            attrs:{role:'tab','aria-controls':'panel-'+t,'aria-selected':'false'}});
@@ -2004,7 +2061,7 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
     btn.onclick = function(){ showTab(t); };
     $('tabs').appendChild(btn); $('panels').appendChild(panel);
     tabBtns[t] = btn; panels[t] = panel;
-    TAB_DEFS[t].make(panel);
+    tools[t] = TAB_DEFS[t].make(panel);
   });
   if(B.tabs.length<2) $('tabs').hidden = true;
   function showTab(which){
@@ -2013,6 +2070,7 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
       tabBtns[t].setAttribute('aria-selected', String(t===which));
       tabBtns[t].tabIndex = t===which ? 0 : -1;
     });
+    if(tools[which] && tools[which].refit) tools[which].refit();      // note boxes measured while the tab was hidden
     try { var u = new URL(window.location.href); u.searchParams.set('tab', which); history.replaceState(null,'',u); } catch(e) {}
   }
   $('tabs').addEventListener('keydown',function(e){
