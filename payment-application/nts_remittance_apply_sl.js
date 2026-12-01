@@ -153,6 +153,9 @@ function (serverWidget, query, file, task, runtime, url) {
     // wrong file, and the text travels in a form field, so refuse it early.
     var MAX_CSV_BYTES = 1024 * 1024;
 
+    // Longest payment memo the review screen accepts.
+    var MEMO_MAX = 300;
+
     // Variance at or under this is small enough to clear; anything above it gets
     // chased. Mirrors the threshold in nts_ar_small_balance_writeoff_mr.js -- if
     // that one changes, change this too, or the review screen will tell AR
@@ -842,6 +845,16 @@ function (serverWidget, query, file, task, runtime, url) {
             // Cash actually received is the gross less whatever was withheld.
             b.cashTotal = round2(b.grossTotal - b.feeTotal);
 
+            // The payment's memo. Defaults to the CSV Description (each distinct
+            // one, in file order); AR can edit it on the review screen. With no
+            // description at all it falls back to the old generated memo.
+            var descs = [];
+            b.rows.forEach(function (r) {
+                if (r.description && descs.indexOf(r.description) === -1) descs.push(r.description);
+            });
+            b.autoMemo = 'Remittance ' + b.billto + ' ' + b.dateDisplay;
+            b.memo     = descs.length ? descs.join('; ').substring(0, MEMO_MAX) : b.autoMemo;
+
             // Invariant: what reaches the invoices is the cash, plus the fees the
             // customer kept, plus any credits drawn -- landing as applied amounts
             // plus whatever is left unapplied.
@@ -1000,6 +1013,11 @@ function (serverWidget, query, file, task, runtime, url) {
             'font-variant-numeric:tabular-nums;}' +
         '.nbpa-figs span span{font-family:var(--font-display);font-size:12px;letter-spacing:.06em;' +
             'text-transform:uppercase;color:var(--fg-2);margin-right:6px;}' +
+        '.nbpa-memo{display:flex;align-items:center;gap:12px;margin:12px 0 0;max-width:640px;' +
+            'font-size:14px;color:var(--fg-1);}' +
+        '.nbpa-memo span{flex:none;font-family:var(--font-display);font-size:12px;letter-spacing:.06em;' +
+            'text-transform:uppercase;color:var(--fg-2);}' +
+        '.nbpa-memo .nbpa-in{font-size:14px;padding:8px 10px;}' +
         '.nbpa-batch-msg{margin:8px 0 0;font-size:14px;font-weight:700;color:var(--red-text);}' +
 
         // Status words (a word, never a coloured row)
@@ -1534,6 +1552,17 @@ function (serverWidget, query, file, task, runtime, url) {
                fig('Left unapplied', money(b.residual)) +
                '</div>');
 
+        // Description -> payment memo. Editable only when the batch will be
+        // created; otherwise shown as text so AR can still read it.
+        if (b.committable && b.memoParam) {
+            h.push('<label class="nbpa-memo"><span>Description</span>' +
+                   '<input class="nbpa-in" type="text" name="' + b.memoParam + '" value="' + esc(b.memo) +
+                   '" maxlength="' + MEMO_MAX + '" aria-label="Payment description for ' + esc(b.billto) +
+                   ' ' + esc(b.dateDisplay) + '"></label>');
+        } else if (b.memo && b.memo !== b.autoMemo) {
+            h.push('<p class="nbpa-memo"><span>Description</span>' + esc(b.memo) + '</p>');
+        }
+
         if (b.errorCount) {
             h.push('<p class="nbpa-batch-msg">' + b.errorCount +
                    (b.errorCount === 1 ? ' row needs' : ' rows need') +
@@ -1727,7 +1756,10 @@ function (serverWidget, query, file, task, runtime, url) {
             source:    fileName,
             createdBy: runtime.getCurrentUser().id,
             createdAt: new Date().toISOString(),
-            batches: batches.filter(function (b) { return b.committable; }).map(function (b) {
+            batches: batches.filter(function (b) { return b.committable; }).map(function (b, i) {
+                // The review screen names the description box after the batch's
+                // position here, so applyDispositions can find it again.
+                b.memoParam = 'custpage_memo_' + i;
                 return {
                     externalId:  b.externalId,
                     billto:      b.billto,
@@ -1740,7 +1772,9 @@ function (serverWidget, query, file, task, runtime, url) {
                     appliedTotal:b.appliedTotal,
                     creditTotal: b.creditTotal,
                     residual:    b.residual,
-                    memo:        'Remittance ' + b.billto + ' ' + b.rows[0].payDate.display,
+                    memo:        b.memo,
+                    autoMemo:    b.autoMemo,
+                    memoParam:   b.memoParam,
                     lines: b.rows.map(function (r) {
                         return {
                             klass:           r.klass,
@@ -1875,6 +1909,15 @@ function (serverWidget, query, file, task, runtime, url) {
         var changed = 0;
 
         (payload.batches || []).forEach(function (b) {
+            // Description typed on the review screen becomes the payment memo.
+            // Cleared to nothing, it falls back to the generated memo so the
+            // payment can still be found.
+            var m = b.memoParam ? params[b.memoParam] : undefined;
+            if (typeof m === 'string') {
+                m = m.replace(/\s+/g, ' ').trim().substring(0, MEMO_MAX);
+                b.memo = m || b.autoMemo || b.memo;
+            }
+
             var feeTotal    = 0;
             var creditTotal = 0;
             var grossTotal  = 0;
@@ -2043,7 +2086,9 @@ function (serverWidget, query, file, task, runtime, url) {
                     details: e.name + ': ' + e.message + ' | user ' + who.id + ', role ' + who.roleId +
                              ' | final payload file ' + payloadId + ' (nothing was created)'
                 });
-                renderUpload(context, 'The payments were not created', queueErrorMessage(e));
+                renderUpload(context, 'The payments were not created',
+                             queueErrorMessage(e) + ' (NetSuite ran this attempt as role "' +
+                             (who.roleId || who.role) + '".)');
                 return;
             }
 
