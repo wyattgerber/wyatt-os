@@ -11,18 +11,20 @@
  *
  * Tabs
  *   notes  Notes Upload   "Look up invoices by" picks how the file's numbers are matched:
- *            Invoice # (external ID)  any customer; the file's FIRST column is the invoice's external ID.
- *            Reference # (CASS #)     CAT invoices only (customers under the CAT parent); what the old CAT
- *                                     Collections tab did. Takes the formatted notes file (Invoice/Pro Number,
- *                                     Notes, Status) or the raw CASS export as downloaded (.zip/.tsv/.xlsx);
- *                                     dropping a raw CASS export switches the lookup to this automatically.
+ *            Invoice #    any customer; the file's FIRST column is the invoice's external ID.
+ *            CASS #       CAT invoices only (customers under the CAT parent); what the old CAT Collections
+ *                         tab did. Matches CFG.CASS_FIELDS. Takes the formatted notes file (Invoice/Pro Number,
+ *                         Notes, Status) or the raw CASS export as downloaded (.zip/.tsv/.xlsx); dropping a
+ *                         raw CASS export switches the lookup to this automatically.
+ *            Reference #  any customer; the file's FIRST column is matched to the invoice's reference number
+ *                         (CFG.OTHER_REF_FIELD, otherrefnum). Several invoices can share one: the user picks.
  *   icg    ICG # Import   CAT invoices only. Overwrites CFG.CAT_REF_FIELD with the ICG #.
  *   Open a tab with &tab=notes|icg on the deployment URL (&tab=cat, the old CAT tab, opens Notes with
- *   Reference # selected). CFG.TABS turns tabs off.
+ *   CASS # selected). CFG.TABS turns tabs off.
  *
- * Every request names its scope: 'all' (Invoice # lookup) or 'cat' (Reference # lookup and the ICG tab).
- * The server applies that scope's customer guard to every search and write, refuses a Reference # lookup
- * outside the CAT scope, and refuses a scope whose tab is switched off.
+ * Every request names its scope: 'all' (Invoice # and Reference # lookups) or 'cat' (CASS # lookup and the
+ * ICG tab). The server applies that scope's customer guard to every search and write, refuses a CASS #
+ * lookup outside the CAT scope, and refuses a scope whose tab is switched off.
  *
  * Status/notes flow
  *   1. A status file (.xlsx/.csv/.tsv/.zip) is parsed IN THE BROWSER by a built-in reader (no libraries).
@@ -48,9 +50,11 @@ define(['N/search', 'N/record', 'N/https', 'N/file', 'N/log'], (search, record, 
         // 'icg' (ICG # import).
         TABS: ['notes', 'icg'],
 
-        // Invoice body field(s) holding the customer's reference / pro / CASS number.
-        // The "Reference #" lookup and the CAT upload match a row if ANY of these equals the file's number.
-        REF_FIELDS: ['custbody_cat_reference_number'],
+        // Invoice body field(s) holding the CASS / pro number. The "CASS #" lookup matches a row if ANY of
+        // these equals the file's number.
+        CASS_FIELDS: ['custbody_cat_reference_number'],
+        // Invoice field the "Reference #" lookup matches (the standard reference / PO # field).
+        OTHER_REF_FIELD: 'otherrefnum',
         // The CASS # field the ICG # Import overwrites.
         CAT_REF_FIELD: 'custbody_cat_reference_number',
 
@@ -244,7 +248,8 @@ define(['N/search', 'N/record', 'N/https', 'N/file', 'N/log'], (search, record, 
     // ------------------------------------------------------------------
     // MATCH: file keys -> candidate open invoices (+ current status/notes for no-change detection)
     //   by = 'extid'  the key is the invoice's external ID (equals the invoice number; never ambiguous)
-    //   by = 'ref'    the key is a reference number (CFG.REF_FIELDS); several invoices can share one
+    //   by = 'cass'   the key is a CASS # (CFG.CASS_FIELDS); CAT scope only; several invoices can share one
+    //   by = 'ref'    the key is the invoice's reference number (CFG.OTHER_REF_FIELD); several can share one
     // ------------------------------------------------------------------
     // The external ID filter is tried in this order; the first form the account accepts is remembered.
     const EXT_FILTERS = [
@@ -256,13 +261,18 @@ define(['N/search', 'N/record', 'N/https', 'N/file', 'N/log'], (search, record, 
         (group) => ['externalid', 'anyof', group]
     ];
     let extFilterIdx = 0;
+    // The reference number field: 'is' (text) first; some accounts only accept 'equalto' on it.
+    const OTHERREF_OPS = ['is', 'equalto'];
+    let otherRefOpIdx = 0;
 
     const matchRows = (rows, includeAll, by, scope) => {
         if (!Array.isArray(rows) || rows.length > CFG.MAX_ROWS) throw new Error('Too many rows in one request.');
-        if (by !== 'extid' && by !== 'ref') throw new Error('Choose how to look up the invoices (Invoice # or Reference #).');
-        if (by === 'ref' && scope !== 'cat') throw new Error('Reference # (CASS #) lookups are for CAT invoices only.');
+        if (by !== 'extid' && by !== 'cass' && by !== 'ref') throw new Error('Choose how to look up the invoices (Invoice #, CASS # or Reference #).');
+        if (by === 'cass' && scope !== 'cat') throw new Error('CASS # lookups are for CAT invoices only.');
         const byExt = by === 'extid';
-        const norm = (k) => (byExt ? String(k).trim().toLowerCase() : String(k).trim());   // external IDs are not case-sensitive
+        const keyFields = by === 'cass' ? CFG.CASS_FIELDS : (by === 'ref' ? [CFG.OTHER_REF_FIELD] : []);
+        // external IDs and reference numbers are compared without regard to case (NetSuite's 'is' ignores case too)
+        const norm = (k) => (by === 'cass' ? String(k).trim() : String(k).trim().toLowerCase());
         const ents = scopeEntities(scope);
 
         const wanted = {};
@@ -288,7 +298,7 @@ define(['N/search', 'N/record', 'N/https', 'N/file', 'N/log'], (search, record, 
             ];
             if (CFG.PAY_DATE_FIELD) c.push(search.createColumn({ name: CFG.PAY_DATE_FIELD }));
             if (byExt) c.push(search.createColumn({ name: 'externalid' }));
-            else CFG.REF_FIELDS.forEach((f) => c.push(search.createColumn({ name: f })));
+            else keyFields.forEach((f) => c.push(search.createColumn({ name: f })));
             return c;
         };
 
@@ -301,12 +311,23 @@ define(['N/search', 'N/record', 'N/https', 'N/file', 'N/log'], (search, record, 
                 type: search.Type.INVOICE, filters: base.concat(['AND'], [keyFilter]), columns: columns()
             }).runPaged({ pageSize: 1000 });
 
-            if (!byExt) {
+            const anyOf = (op) => {
                 const f = [];
-                group.forEach((p) => CFG.REF_FIELDS.forEach((fld) => { if (f.length) f.push('OR'); f.push([fld, 'is', p]); }));
-                return open(f);
-            }
+                group.forEach((p) => keyFields.forEach((fld) => { if (f.length) f.push('OR'); f.push([fld, op, p]); }));
+                return f;
+            };
             let lastErr = null;
+            if (by === 'cass') return open(anyOf('is'));
+            if (by === 'ref') {
+                for (let i = otherRefOpIdx; i < OTHERREF_OPS.length; i++) {
+                    try {
+                        const paged = open(anyOf(OTHERREF_OPS[i]));
+                        otherRefOpIdx = i;
+                        return paged;
+                    } catch (e) { lastErr = e; }
+                }
+                throw lastErr;
+            }
             for (let i = extFilterIdx; i < EXT_FILTERS.length; i++) {
                 try {
                     const paged = open(EXT_FILTERS[i](group));
@@ -337,7 +358,7 @@ define(['N/search', 'N/record', 'N/https', 'N/file', 'N/log'], (search, record, 
                     };
                     const found = byExt
                         ? [res.getValue('externalid'), res.getText('externalid')]
-                        : CFG.REF_FIELDS.map((f) => res.getValue(f));
+                        : keyFields.map((f) => res.getValue(f));
                     found.forEach((v) => {
                         const n = norm(v || '');
                         const k = keyOf[n];
@@ -729,7 +750,7 @@ define(['N/search', 'N/record', 'N/https', 'N/file', 'N/log'], (search, record, 
     const renderPage = (tabParam) => {
         const tabs = ['notes', 'icg'].filter((t) => CFG.TABS.indexOf(t) >= 0);
         const asked = String(tabParam || '');
-        const wantRef = asked === 'cat';                     // old CAT tab link -> Notes with Reference # selected
+        const wantRef = asked === 'cat';                     // old CAT tab link -> Notes with CASS # selected
         const boot = {
             statuses: loadStatuses(),
             hasPayDate: !!CFG.PAY_DATE_FIELD,
@@ -743,7 +764,7 @@ define(['N/search', 'N/record', 'N/https', 'N/file', 'N/log'], (search, record, 
             noteMode: CFG.NOTE_MODE,
             tabs,
             tab: wantRef && tabs.indexOf('notes') >= 0 ? 'notes' : (tabs.indexOf(asked) >= 0 ? asked : tabs[0]),
-            lookup: wantRef ? 'ref' : 'extid'
+            lookup: wantRef ? 'cass' : 'extid'
         };
         const bootJson = JSON.stringify(boot).replace(/</g, '\\u003c');
         const logo = CFG.LOGO_URL ? '<img class="logo" src="' + escAttr(CFG.LOGO_URL) + '" alt="Nussbaum">' : '';
@@ -1368,29 +1389,34 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
 
   // ===================================================================
   // STATUS / NOTES UPLOAD
-  //   Invoice # (external ID)  scope 'all': any customer, the first column is the key.
-  //   Reference # (CASS #)     scope 'cat': CAT invoices only, the key column is found by its header, and the raw
-  //                            CASS export is read as the old CAT tab read it. The server enforces the CAT limit.
+  //   Invoice #    (extid) scope 'all': any customer, the first column is the invoice's external ID.
+  //   CASS #       (cass)  scope 'cat': CAT invoices only, the key column is found by its header, and the raw CASS
+  //                        export is read as the old CAT tab read it. The server enforces the CAT limit.
+  //   Reference #  (ref)   scope 'all': any customer, the first column is matched to the invoice's reference number.
   // ===================================================================
   function StatusTool(root, P){
     var rows=[], filter='', notice='', lastGrid=null, hasBilled=false, widenCache={};
-    var curBy = B.lookup==='ref' ? 'ref' : 'extid';
-    function scope(){ return curBy==='ref' ? 'cat' : 'all'; }
+    var curBy = B.lookup==='cass' ? 'cass' : 'extid';
+    function scope(){ return curBy==='cass' ? 'cat' : 'all'; }
     function append(){ return B.noteMode[scope()]==='append'; }
     function maxFiles(){ return (B.attachMaxFiles && B.attachMaxFiles[scope()]) || 1; }
     var statusByName = {};
     B.statuses.forEach(function(s){ statusByName[s.name.toLowerCase()] = s.id; });
 
     // ---------- layout ----------
-    var byExt, byRef;
+    var byExt, byCass, byRef;
     root.appendChild(el('div',{className:'panel-intro'},[el('h2',{text:P.title}), el('p',{text:P.intro})]));
-    byExt = el('input',{type:'radio',name:P.key+'-by',checked:curBy==='extid'});
-    byRef = el('input',{type:'radio',name:P.key+'-by',checked:curBy==='ref'});
+    byExt = el('input',{type:'radio',name:P.key+'-by',value:'extid',checked:curBy==='extid'});
+    byCass = el('input',{type:'radio',name:P.key+'-by',value:'cass',checked:curBy==='cass'});
+    byRef = el('input',{type:'radio',name:P.key+'-by',value:'ref',checked:curBy==='ref'});
+    var radios = [byExt, byCass, byRef];
     root.appendChild(el('fieldset',{className:'lookup'},[
       el('legend',{text:'Look up invoices by'}),
-      el('label',{title:'Any customer'},[byExt,'Invoice # (external ID)']),
-      el('label',{title:'Invoices under the CAT parent customer only'},[byRef,'Reference # (CASS #)',el('span',{className:'tag',text:'CAT invoices only'})])
+      el('label',{title:'The invoice number (external ID). Any customer.'},[byExt,'Invoice #']),
+      el('label',{title:'The CASS # on the invoice. Invoices under the CAT parent customer only; also reads the raw CASS export.'},[byCass,'CASS #',el('span',{className:'tag',text:'CAT invoices only'})]),
+      el('label',{title:'The invoice\'s reference number. Any customer.'},[byRef,'Reference #'])
     ]));
+    function setRadios(){ radios.forEach(function(x){ x.checked = x.value===curBy; }); }
     var msg = el('div',{className:'msg',attrs:{role:'status','aria-live':'polite'}});
     var pick = el('input',{type:'file',accept:'.xlsx,.csv,.tsv,.txt,.zip'}); pick.hidden = true;
     var drop = el('div',{className:'drop',tabIndex:0,attrs:{role:'button','aria-label':'Choose the status file'}},
@@ -1410,17 +1436,17 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
     function say(t, isErr){ msg.textContent = t || ''; msg.className = 'msg'+(isErr ? ' err' : ''); }
     wireDrop(drop, pick, function(f){ readInto(f, say, ingest); });
 
-    function keyName(){ return curBy==='ref' ? 'CASS #' : 'Invoice #'; }
-    function byLabel(){ return curBy==='ref' ? 'Reference # (CASS #)' : 'Invoice # (external ID)'; }
+    function keyName(){ return curBy==='cass' ? 'CASS #' : (curBy==='ref' ? 'Reference #' : 'Invoice #'); }
+    function byLabel(){ return curBy==='cass' ? 'CASS #' : (curBy==='ref' ? 'Reference #' : 'Invoice # (external ID)'); }
 
     function ingest(grid){
       lastGrid = grid;
-      var res = parseNotesGrid(grid, {hasPayDate:B.hasPayDate, cassMap:B.cassStatusMap, allowRaw:true, findKey:curBy==='ref'});
+      var res = parseNotesGrid(grid, {hasPayDate:B.hasPayDate, cassMap:B.cassStatusMap, allowRaw:true, findKey:curBy==='cass'});
       if(res.error) return say(res.error,true);
       var switched = '';
-      if(res.raw && curBy!=='ref'){                     // a raw CASS export is always a CASS # (CAT) lookup
-        curBy = 'ref'; byRef.checked = true; widenCache = {};
-        switched = 'This is a raw CASS export, so the lookup was switched to Reference # (CASS #), CAT invoices only. ';
+      if(res.raw && curBy!=='cass'){                    // a raw CASS export is always a CASS # (CAT) lookup
+        curBy = 'cass'; setRadios(); widenCache = {};
+        switched = 'This is a raw CASS export, so the lookup was switched to CASS # (CAT invoices only). ';
       }
       if(res.rows.length>B.maxRows) return say('The file has '+res.rows.length+' rows; the limit is '+B.maxRows+'.',true);
       hasBilled = res.hasBilled;
@@ -1471,7 +1497,7 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
         rows = kept;
         G.busy=false;
         var hits = rows.filter(function(r){ return r.matches.length; }).length;
-        var none = hits===0 ? 'No open invoices matched by '+byLabel()+'.'+' Check that the "Look up invoices by" choice fits your file'+(curBy==='ref' ? ' (Reference # only finds CAT invoices). ' : '. ') : '';
+        var none = hits===0 ? 'No open invoices matched by '+byLabel()+'.'+' Check that the "Look up invoices by" choice fits your file'+(curBy==='cass' ? ' (CASS # only finds CAT invoices). ' : '. ') : '';
         say(notice + none + (olderDropped ? 'Repeated CASS #s: kept the most recent Process/Reject Date, dropped '+olderDropped+' older row(s). ' : '')
                    + (merged ? 'Merged '+merged+' identical repeated row(s).' : ''), !!none);
         build();
@@ -1596,7 +1622,7 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
       work.hidden = false;
       // [header, class, fixed px] or [header, class, 0, share of the rest, minimum px]
       var heads = [['Skip','ctr',40],[keyName()+' (file)','',0,7,66],['Invoice','',0,7,66],['Bill-To','',0,7,66],['Open amount','num',84]];
-      if(hasBilled) heads.push([curBy==='ref' ? 'Amount billed (CASS)' : 'Amount billed (file)','num',84]);
+      if(hasBilled) heads.push([curBy==='cass' ? 'Amount billed (CASS)' : 'Amount billed (file)','num',84]);
       heads.push(['Current note','',0,13,100],[append() ? 'Note to add' : 'New note','',0,22,160],['Current status','',0,8,70],['New status','',164]);
       if(B.hasPayDate) heads.push(['Promised to pay','',138]);
       heads.push(['State','',76],['Send balance due','ctr',72],['Resend invoice','ctr',72],[maxFiles()>1 ? 'Attachments' : 'Attachment','',104]);
@@ -1853,24 +1879,24 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
         if(st==='nochange'||st==='ready') return;
         lines.push([r.n,r.pro,r.notes,r.statusText,labelOf(st)+(r.msg?' - '+r.msg:'')].map(q).join(','));
       });
-      downloadCsv(lines, curBy==='ref' ? 'status_upload_exceptions.csv' : 'collections_notes_exceptions.csv');
+      downloadCsv(lines, curBy==='cass' ? 'status_upload_exceptions.csv' : 'collections_notes_exceptions.csv');
     };
     resetBtn.onclick = function(){ if(G.busy) return; rows=[]; lastGrid=null; filter=''; work.hidden=true; say(''); };
 
     // ---------- lookup choice ----------
     // Changing the choice re-matches the loaded file (grid edits are discarded). Locked once rows were applied.
     function chooseBy(){
-      var want = byRef.checked ? 'ref' : 'extid';
+      var want = (radios.filter(function(x){ return x.checked; })[0] || byExt).value;
       if(want===curBy) return;
       var applied = rows.some(function(r){ return r.state==='done' || r.state==='failed'; });
       if(G.busy || applied){
-        byExt.checked = curBy==='extid'; byRef.checked = curBy==='ref';
+        setRadios();
         return say(G.busy ? 'Please wait until the current step finishes.' : 'Some rows were already applied. Click Start over before changing the lookup.', true);
       }
       curBy = want; widenCache = {};
       if(rows.length && lastGrid) ingest(lastGrid);
     }
-    byExt.onchange = chooseBy; byRef.onchange = chooseBy;
+    radios.forEach(function(x){ x.onchange = chooseBy; });
     return { refit: refit };
   }
 
@@ -2073,8 +2099,8 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
   var TAB_DEFS = {
     notes: {label:'Notes upload', make:function(root){ return StatusTool(root,{
       key:'notes', title:'Notes upload',
-      intro:'Drop a status file, review the matches, then apply notes, statuses and pay dates to open invoices. Invoice # finds any customer\'s invoices; Reference # (CASS #) finds CAT invoices only and also reads the raw CASS export as downloaded.',
-      dropHint:'.xlsx, .csv, .tsv or .zip. Columns: Invoice # or CASS # (to fit the choice above), Collections Notes, Collections Status, Promised to Pay Date. Or the raw CASS export, as downloaded.'}); }},
+      intro:'Drop a status file, review the matches, then apply notes, statuses and pay dates to open invoices. Invoice # and Reference # find any customer\'s invoices; CASS # finds CAT invoices only and also reads the raw CASS export as downloaded.',
+      dropHint:'.xlsx, .csv, .tsv or .zip. Columns: Invoice #, CASS # or Reference # (to fit the choice above), Collections Notes, Collections Status, Promised to Pay Date. Or the raw CASS export, as downloaded.'}); }},
     icg: {label:'ICG # import', make:function(root){ IcgTool(root); }}
   };
   var tabBtns = {}, panels = {}, tools = {};
