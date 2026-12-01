@@ -1121,8 +1121,11 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
           });
         }
         if(!sheets.length) sheets=[{name:'Sheet1',path:'xl/worksheets/sheet1.xml'}];
-        // a sheet called "NS Import" wins; otherwise sheets are tried in order until one has data rows
-        sheets.sort(function(a,b){ return (/ns import/i.test(b.name)?1:0) - (/ns import/i.test(a.name)?1:0); });
+        // Order to try: a sheet called "NS Import", then the sheet that was open when the file was saved
+        // (activeTab), then the rest in workbook order. The first one with data rows is used.
+        var act = wb ? /<workbookView\b[^>]*\bactiveTab="(\d+)"/.exec(wb) : null, activeIdx = act ? Number(act[1]) : 0;
+        sheets.forEach(function(sh,i){ sh.rank = /ns import/i.test(sh.name) ? 0 : (i===activeIdx ? 1 : 2); sh.i = i; });
+        sheets.sort(function(a,b){ return (a.rank-b.rank) || (a.i-b.i); });
         var i=0;
         function next(){
           if(i>=sheets.length) return Promise.resolve([]);
