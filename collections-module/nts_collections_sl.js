@@ -976,7 +976,8 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
   }
   function pad2(n){ return n<10 ? '0'+n : ''+n; }
   function isoFromSerial(serial){
-    var d = new Date(Date.UTC(1899,11,30) + Math.floor(Number(serial))*86400000);
+    var n = Number(serial); if(!isFinite(n) || n<1) return '';
+    var d = new Date(Date.UTC(1899,11,30) + Math.floor(n)*86400000);
     return d.getUTCFullYear()+'-'+pad2(d.getUTCMonth()+1)+'-'+pad2(d.getUTCDate());
   }
   function colIndex(ref){
@@ -1049,6 +1050,7 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
           if(t==='s') val = shared[Number(vm[1])]||'';
           else if(t==='str'||t==='e') val = decodeXml(vm[1]);
           else if(t==='b') val = vm[1]==='1' ? 'TRUE' : 'FALSE';
+          else if(t==='d') date = isoFromAny(vm[1]);                         // ISO 8601 date cell (2026-10-15T00:00:00)
           else if(sidx!==undefined && dateStyle[Number(sidx)]) date = isoFromSerial(vm[1]);
           else val = vm[1];
         }
@@ -1142,12 +1144,29 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
   function at(row,c){ return (c>=0 && row[c]) ? row[c] : {v:'',date:''}; }
 
   // text date (m/d/yyyy, yyyy-mm-dd, or an Excel serial) -> yyyy-mm-dd ('' if it is not a date)
+  // Text date -> yyyy-mm-dd ('' if it is not a real date). Accepts, with or without a time after it
+  // (NetSuite exports add "12:00 AM"): m/d/yyyy, m-d-yyyy, m.d.yyyy, yyyy-mm-dd, yyyy/m/d, "Oct 15, 2026",
+  // "15-Oct-2026", "October 15 2026", and an Excel serial number (46310 or 46310.5).
+  var MONTHS = {jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,sept:9,oct:10,nov:11,dec:12};
+  function monthNum(name){ var n = String(name).toLowerCase(); return MONTHS[n.slice(0,4)] || MONTHS[n.slice(0,3)] || 0; }
+  function isoYmd(y,m,d){
+    y=Number(y); m=Number(m); d=Number(d); if(y<100) y+=2000;
+    var dt = new Date(Date.UTC(y,m-1,d));
+    if(!(m>=1 && m<=12) || dt.getUTCFullYear()!==y || dt.getUTCMonth()!==m-1 || dt.getUTCDate()!==d) return '';   // 2/30 etc.
+    return y+'-'+pad2(m)+'-'+pad2(d);
+  }
   function isoFromAny(v){
     v = String(v||'').trim(); if(!v) return '';
-    if(/^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
-    if(/^\d{5}$/.test(v)) return isoFromSerial(v);
-    var m = /^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/.exec(v);
-    if(m){ var y=Number(m[3]); if(y<100) y+=2000; return y+'-'+pad2(Number(m[1]))+'-'+pad2(Number(m[2])); }
+    if(/^\d{5}(\.\d+)?$/.test(v)) return isoFromSerial(v);
+    v = v.replace(/(T|\s+)\d{1,2}:\d{2}(:\d{2}(\.\d+)?)?\s*([AaPp][Mm])?(Z|[+-]\d{2}:?\d{2})?$/,'').trim();   // drop a trailing time
+    var m = /^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})$/.exec(v);
+    if(m) return isoYmd(m[1],m[2],m[3]);
+    m = /^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2}|\d{4})$/.exec(v);
+    if(m) return isoYmd(m[3],m[1],m[2]);                                       // US order: month first
+    m = /^([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{2}|\d{4})$/.exec(v);   // Oct 15, 2026
+    if(m && monthNum(m[1])) return isoYmd(m[3], monthNum(m[1]), m[2]);
+    m = /^(\d{1,2})[-\s]([A-Za-z]{3,9})\.?[-\s,]+(\d{2}|\d{4})$/.exec(v);                // 15-Oct-2026
+    if(m && monthNum(m[2])) return isoYmd(m[3], monthNum(m[2]), m[1]);
     return '';
   }
 
@@ -1200,7 +1219,7 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
       var row=grid[r], key=at(row,cKey).v.replace(/\.0+$/,'');
       if(!key) continue;
       if(raw && /\s/.test(key)){ ignored++; if(!firstIgnored) firstIgnored=key; continue; }   // not a CASS number
-      var notes, payDate, statusText, cass='', procDate;
+      var notes, payDate, statusText, cass='', procDate, badDate='';
       if(raw){
         var pd = at(row,cPaid);
         var d = cassDerive({cut:at(row,cCut).v, diff:at(row,cDiff).v, disp:at(row,cDisp).v, paid:(pd.date||pd.v), base:at(row,cBase).v, exp1:at(row,cExp).v});
@@ -1211,7 +1230,7 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
         var nt = at(row,cNote), st = at(row,cStat), dt = at(row,cDate);
         notes = nt.v; statusText = st.v;
         payDate = dt.date || isoFromAny(dt.v) || nt.date || '';
-        if(dt.v && !dt.date && !isoFromAny(dt.v)) badDates++;
+        if(dt.v && !dt.date && !isoFromAny(dt.v)){ badDates++; badDate = dt.v; }
       }
       var billed=null;
       if(cAmt>=0){
@@ -1219,7 +1238,7 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
         if(bv!==''){ var bn = Number(String(bv).replace(/[$,\s]/g,'').replace(/^\((.*)\)$/,'-$1')); if(!isNaN(bn)){ billed=bn; anyBilled=true; } }
       }
       if(payDate && !opt.hasPayDate){ notes = (notes ? notes+' - ' : '')+'Pay date '+payDate.slice(5,7)+'/'+payDate.slice(8,10)+'/'+payDate.slice(0,4); payDate=''; }
-      out.push({n:r+1,pro:key,billed:billed,notes:notes,payDate:payDate,statusText:statusText,cass:cass,procDate:procDate,
+      out.push({n:r+1,pro:key,billed:billed,notes:notes,payDate:payDate,badDate:badDate,statusText:statusText,cass:cass,procDate:procDate,
                 matches:[],chosen:'',statusId:'',skip:false,state:'',msg:''});
     }
     if(!out.length) return {error:'No data rows found.'};
@@ -1546,7 +1565,7 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
         if(B.hasPayDate){
           var di = el('input',{type:'date',value:r.payDate}); di.onchange=function(){ r.payDate=di.value; refresh(); };
           r.dateInput = di;
-          tr.appendChild(el('td',{},[di]));
+          tr.appendChild(el('td',{},[di, r.badDate ? el('span',{className:'hint',text:'File says: '+r.badDate+' (not a date)'}) : null]));
         }
         tr.appendChild(r.stateCell);
         tr.appendChild(el('td',{className:'ctr'},[r.sendBox]));
