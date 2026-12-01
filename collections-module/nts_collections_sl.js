@@ -735,9 +735,19 @@ define(['N/search', 'N/record', 'N/https', 'N/file', 'N/log'], (search, record, 
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Collections</title>
+<script>
+/* Theme before first paint: the viewer's saved choice, else the system setting. */
+(function(){
+  var t = null;
+  try { t = localStorage.getItem('nts-collections-theme'); } catch(e) {}
+  if(t!=='light' && t!=='dark') t = (window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', t);
+})();
+</script>
 <style>
 /*__FONTS__*/
-/* Nussbaum design system tokens (light theme). Internal Blue is allowed here: this is an internal Suitelet. */
+/* Nussbaum design system tokens. Light is the base; :root[data-theme=dark] below swaps in the dark theme.
+   Internal Blue is allowed here: this is an internal Suitelet. */
 :root{
   color-scheme:light;
   --nb-white:#ffffff; --nb-black:#000008; --nb-red:#ee3124; --nb-red-hover:#c8271c; --nb-red-press:#a51e14;
@@ -754,12 +764,24 @@ define(['N/search', 'N/record', 'N/https', 'N/file', 'N/log'], (search, record, 
   --bad:var(--nb-red-hover); --bad-tint:#fdeceb;
   --need:var(--nb-blue);     --need-tint:var(--nb-blue-10);
   --ok:#2f6b3f;              --ok-tint:#e7f0e9;
+  --row-hover:var(--nb-blue-5); --on-fg-1:var(--nb-white);   /* text on an fg-1 fill (pressed chip) */
 
   --font-display:"Univers LT Pro Cond","Arial Narrow",Arial,sans-serif;
   --font-body:"Univers LT Pro","Helvetica Neue",Arial,sans-serif;
   --space-1:4px; --space-2:8px; --space-3:12px; --space-4:16px; --space-5:24px; --space-6:32px; --space-7:48px;
   --radius-1:2px; --radius-2:4px;
   --ease:cubic-bezier(0,0,.2,1);
+}
+/* Dark theme: the design system's dark values; state colors lightened so they keep 4.5:1 on dark grounds */
+:root[data-theme=dark]{
+  color-scheme:dark;
+  --bg-1:var(--nb-black); --bg-2:var(--nb-gray-90); --bg-3:#323a3e; --bg-inverse:var(--nb-black);
+  --fg-1:var(--nb-white); --fg-2:var(--nb-gray-10); --fg-3:var(--nb-gray-30);
+  --border-subtle:var(--nb-gray-70); --border-control:#878d90; --border-strong:var(--nb-white);
+  --bad:#ff7a6e;  --bad-tint:#2b1311;
+  --need:#9fbccb; --need-tint:#11232c;
+  --ok:#82c89a;   --ok-tint:#0f251a;
+  --row-hover:#121b20; --on-fg-1:var(--nb-black);
 }
 *{box-sizing:border-box}
 html,body{margin:0;background:var(--bg-1);color:var(--fg-1)}
@@ -769,7 +791,15 @@ a:hover{color:var(--accent-hover);text-decoration-color:var(--accent-hover)}
 :focus-visible{outline:2px solid var(--focus-ring);outline-offset:2px}
 
 /* header band */
-.masthead{background:var(--bg-inverse);color:var(--fg-inverse);padding:var(--space-5) var(--space-6);display:flex;align-items:center;gap:var(--space-5)}
+.masthead{background:var(--bg-inverse);color:var(--fg-inverse);padding:var(--space-5) var(--space-6);display:flex;align-items:center;gap:var(--space-5);
+          border-bottom:1px solid var(--border-subtle)}
+.masthead .spacer{flex:1}
+.theme-toggle{appearance:none;display:inline-flex;align-items:center;gap:var(--space-2);background:none;color:var(--fg-inverse);cursor:pointer;
+              border:1px solid var(--nb-gray-50);border-radius:var(--radius-1);padding:var(--space-2) var(--space-3);
+              font:400 13px/1 var(--font-display);letter-spacing:.06em;text-transform:uppercase;transition:border-color 150ms var(--ease)}
+.theme-toggle:hover{border-color:var(--nb-white)}
+.theme-toggle svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.theme-toggle .sun{display:none} :root[data-theme=dark] .theme-toggle .sun{display:block} :root[data-theme=dark] .theme-toggle .moon{display:none}
 .masthead .logo{height:40px;width:auto;display:block}
 .masthead .rule{width:1px;align-self:stretch;background:var(--nb-gray-70)}
 .overline{font:700 12px/1.3 var(--font-display);letter-spacing:.18em;text-transform:uppercase;color:var(--fg-accent);margin:0 0 var(--space-1)}
@@ -797,7 +827,7 @@ input[type=radio],input[type=checkbox]{accent-color:var(--nb-red);width:16px;hei
 .drop{border:1px dashed var(--border-control);border-radius:var(--radius-1);background:var(--bg-1);padding:var(--space-7) var(--space-5);
       text-align:center;cursor:pointer;transition:background-color 150ms var(--ease),border-color 150ms var(--ease)}
 .drop strong{display:block;font:700 18px/1.2 var(--font-display);text-transform:uppercase;color:var(--fg-1);margin-bottom:var(--space-2)}
-.drop:hover{background:var(--nb-blue-5)}
+.drop:hover{background:var(--row-hover)}
 .drop.over{border:2px solid var(--nb-red);background:var(--bg-2)}
 .hint{display:block;font-size:13px;line-height:1.45;color:var(--fg-3)}
 
@@ -815,14 +845,14 @@ input[type=radio],input[type=checkbox]{accent-color:var(--nb-red);width:16px;hei
 .chip.bad{border-color:var(--bad);color:var(--bad)} .chip.bad b{color:var(--bad)}
 .chip.need{border-color:var(--need);color:var(--need)} .chip.need b{color:var(--need)}
 .chip.ok{border-color:var(--ok);color:var(--ok)} .chip.ok b{color:var(--ok)}
-.chip[aria-pressed=true]{background:var(--fg-1);border-color:var(--fg-1);color:var(--fg-inverse)}
-.chip[aria-pressed=true] b{color:var(--fg-inverse)}
+.chip[aria-pressed=true]{background:var(--fg-1);border-color:var(--fg-1);color:var(--on-fg-1)}
+.chip[aria-pressed=true] b{color:var(--on-fg-1)}
 
 /* action bar + buttons */
 .bar{display:flex;gap:var(--space-3);align-items:center;flex-wrap:wrap;margin:0 0 var(--space-4)}
 .btn{appearance:none;font:700 14px/1 var(--font-display);letter-spacing:.06em;text-transform:uppercase;padding:var(--space-3) var(--space-5);
      border-radius:var(--radius-1);cursor:pointer;transition:background-color 150ms var(--ease),transform 150ms var(--ease)}
-.btn.primary{background:var(--nb-red);border:1px solid var(--nb-red);color:var(--fg-inverse)}
+.btn.primary{background:var(--nb-red);border:1px solid var(--nb-red);color:var(--nb-white)}
 .btn.primary:hover{background:var(--accent-hover);border-color:var(--accent-hover)}
 .btn.primary:active{background:var(--accent-press);transform:scale(.98)}
 .btn.secondary{background:var(--bg-1);border:2px solid var(--border-strong);color:var(--fg-1);padding:calc(var(--space-3) - 1px) calc(var(--space-5) - 1px)}
@@ -839,7 +869,7 @@ table.grid{border-collapse:separate;border-spacing:0;width:100%;background:var(-
 .grid th{position:sticky;top:0;z-index:1;background:var(--bg-2);color:var(--fg-1);text-align:left;vertical-align:bottom;white-space:nowrap;
          font:400 13px/1.3 var(--font-display);letter-spacing:.06em;text-transform:uppercase;padding:var(--space-3);border-bottom:1px solid var(--border-subtle)}
 .grid td{padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--border-subtle);vertical-align:middle;color:var(--fg-1)}
-.grid tbody tr:hover td{background:var(--nb-blue-5)}
+.grid tbody tr:hover td{background:var(--row-hover)}
 .grid .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .grid .ctr{text-align:center}
 .grid td:first-child{border-left:4px solid transparent}
@@ -875,7 +905,7 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
 .locked{opacity:.45;pointer-events:none}
 
 @media (max-width:720px){
-  .masthead{padding:var(--space-4)} .masthead h1{font-size:28px}
+  .masthead{padding:var(--space-4);flex-wrap:wrap} .masthead h1{font-size:28px} .theme-toggle .label{display:none}
   .tabs{padding:0 var(--space-4);gap:var(--space-5);overflow-x:auto} main{padding:var(--space-4)}
 }
 </style></head>
@@ -886,6 +916,12 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
     <p class="overline">Accounts receivable</p>
     <h1>Collections</h1>
   </div>
+  <span class="spacer"></span>
+  <button type="button" class="theme-toggle" id="themeToggle" aria-pressed="false">
+    <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+    <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+    <span class="label">Dark mode</span>
+  </button>
 </header>
 <nav class="tabs" role="tablist" id="tabs"></nav>
 <main id="panels"></main>
@@ -1923,6 +1959,29 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
     showTab(n); tabBtns[n].focus();
   });
   showTab(B.tab);
+
+  // ---------- dark mode toggle ----------
+  // A click saves the choice for this browser. Until the viewer chooses, the page follows the system setting.
+  var THEME_KEY = 'nts-collections-theme', themeBtn = $('themeToggle');
+  function savedTheme(){ try { var t = localStorage.getItem(THEME_KEY); return (t==='light' || t==='dark') ? t : null; } catch(e) { return null; } }
+  function applyTheme(t){
+    document.documentElement.setAttribute('data-theme', t);
+    themeBtn.setAttribute('aria-pressed', String(t==='dark'));
+    themeBtn.querySelector('.label').textContent = t==='dark' ? 'Light mode' : 'Dark mode';
+    themeBtn.title = t==='dark' ? 'Switch to light mode' : 'Switch to dark mode';
+    themeBtn.setAttribute('aria-label', themeBtn.title);
+  }
+  applyTheme(document.documentElement.getAttribute('data-theme')==='dark' ? 'dark' : 'light');
+  themeBtn.onclick = function(){
+    var t = document.documentElement.getAttribute('data-theme')==='dark' ? 'light' : 'dark';
+    try { localStorage.setItem(THEME_KEY, t); } catch(e) {}
+    applyTheme(t);
+  };
+  if(window.matchMedia){
+    var mq = matchMedia('(prefers-color-scheme: dark)');
+    var follow = function(e){ if(!savedTheme()) applyTheme(e.matches ? 'dark' : 'light'); };
+    if(mq.addEventListener) mq.addEventListener('change', follow); else if(mq.addListener) mq.addListener(follow);
+  }
 })();
 </script>
 </body></html>`;
