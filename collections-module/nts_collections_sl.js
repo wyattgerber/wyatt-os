@@ -1180,6 +1180,22 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
     if(!(m>=1 && m<=12) || dt.getUTCFullYear()!==y || dt.getUTCMonth()!==m-1 || dt.getUTCDate()!==d) return '';   // 2/30 etc.
     return y+'-'+pad2(m)+'-'+pad2(d);
   }
+  // A day and month with no year ("15-Oct", "Oct 15", "10/15"), as Excel writes a date shown as d-mmm into a CSV.
+  // The year is the one that puts the date closest to today. Returns '' if v is not a day and month.
+  function isoNoYear(v){
+    v = String(v||'').trim(); var m, mo, d;
+    if((m = /^(\d{1,2})[-\s]([A-Za-z]{3,9})\.?$/.exec(v)) && monthNum(m[2])){ d = m[1]; mo = monthNum(m[2]); }
+    else if((m = /^([A-Za-z]{3,9})\.?[-\s](\d{1,2})(?:st|nd|rd|th)?$/.exec(v)) && monthNum(m[1])){ d = m[2]; mo = monthNum(m[1]); }
+    else if((m = /^(\d{1,2})[\/](\d{1,2})$/.exec(v))){ mo = m[1]; d = m[2]; }                       // US order: month first
+    else return '';
+    var now = new Date(), today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()), best = '', bestGap = Infinity;
+    [now.getFullYear()-1, now.getFullYear(), now.getFullYear()+1].forEach(function(y){
+      var iso = isoYmd(y, mo, d); if(!iso) return;
+      var gap = Math.abs(Date.UTC(y, Number(mo)-1, Number(d)) - today);
+      if(gap < bestGap){ bestGap = gap; best = iso; }
+    });
+    return best;
+  }
   function isoFromAny(v){
     v = String(v||'').trim(); if(!v) return '';
     if(/^\d{5}(\.\d+)?$/.test(v)) return isoFromSerial(v);
@@ -1239,12 +1255,12 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
       cStat = idx(/status/); if(cStat<0 || cStat===cKey || cStat===cNote) cStat = 2;
       cDate = idx(/promis|pay\s*date/);
     }
-    var out=[], ignored=0, firstIgnored='', badDates=0, anyBilled=false;
+    var out=[], ignored=0, firstIgnored='', badDates=0, yearGuesses=0, anyBilled=false;
     for(var r=1;r<grid.length;r++){
       var row=grid[r], key=at(row,cKey).v.replace(/\.0+$/,'');
       if(!key) continue;
       if(raw && /\s/.test(key)){ ignored++; if(!firstIgnored) firstIgnored=key; continue; }   // not a CASS number
-      var notes, payDate, statusText, cass='', procDate, badDate='';
+      var notes, payDate, statusText, cass='', procDate, badDate='', yearGuess='';
       if(raw){
         var pd = at(row,cPaid);
         var d = cassDerive({cut:at(row,cCut).v, diff:at(row,cDiff).v, disp:at(row,cDisp).v, paid:(pd.date||pd.v), base:at(row,cBase).v, exp1:at(row,cExp).v});
@@ -1254,8 +1270,10 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
       } else {
         var nt = at(row,cNote), st = at(row,cStat), dt = at(row,cDate);
         notes = nt.v; statusText = st.v;
-        payDate = dt.date || isoFromAny(dt.v) || nt.date || '';
-        if(dt.v && !dt.date && !isoFromAny(dt.v)){ badDates++; badDate = dt.v; }
+        payDate = dt.date || isoFromAny(dt.v);
+        if(!payDate && dt.v && (payDate = isoNoYear(dt.v))){ yearGuesses++; yearGuess = dt.v; }   // no year in the file
+        else if(!payDate && dt.v){ badDates++; badDate = dt.v; }
+        payDate = payDate || nt.date || '';
       }
       var billed=null;
       if(cAmt>=0){
@@ -1263,11 +1281,11 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
         if(bv!==''){ var bn = Number(String(bv).replace(/[$,\s]/g,'').replace(/^\((.*)\)$/,'-$1')); if(!isNaN(bn)){ billed=bn; anyBilled=true; } }
       }
       if(payDate && !opt.hasPayDate){ notes = (notes ? notes+' - ' : '')+'Pay date '+payDate.slice(5,7)+'/'+payDate.slice(8,10)+'/'+payDate.slice(0,4); payDate=''; }
-      out.push({n:r+1,pro:key,billed:billed,notes:notes,payDate:payDate,badDate:badDate,statusText:statusText,cass:cass,procDate:procDate,
+      out.push({n:r+1,pro:key,billed:billed,notes:notes,payDate:payDate,badDate:badDate,yearGuess:yearGuess,statusText:statusText,cass:cass,procDate:procDate,
                 matches:[],chosen:'',statusId:'',skip:false,state:'',msg:''});
     }
     if(!out.length) return {error:'No data rows found.'};
-    return {rows:out, raw:raw, ignored:ignored, firstIgnored:firstIgnored, badDates:badDates, hasBilled:anyBilled};
+    return {rows:out, raw:raw, ignored:ignored, firstIgnored:firstIgnored, badDates:badDates, yearGuesses:yearGuesses, hasBilled:anyBilled};
   }
 
   // A dropped ICG file -> rows. Two layouts:
@@ -1369,7 +1387,8 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
       if(res.rows.length>B.maxRows) return say('The file has '+res.rows.length+' rows; the limit is '+B.maxRows+'.',true);
       hasBilled = res.hasBilled;
       notice = (res.ignored ? 'Ignored '+res.ignored+' row(s) with no usable CASS # (for example "'+res.firstIgnored+'"). ' : '')
-             + (res.badDates ? res.badDates+' row(s) have a Promised to Pay Date that could not be read; those dates were ignored. ' : '');
+             + (res.badDates ? res.badDates+' row(s) have a Promised to Pay Date that could not be read; those dates were ignored. ' : '')
+             + (res.yearGuesses ? res.yearGuesses+' Promised to Pay Date(s) in the file have no year; the year closest to today was used. Check them before applying, or save the file as .xlsx to keep the year. ' : '');
       rows = res.rows; widenCache = {}; runMatch();
     }
 
@@ -1590,7 +1609,8 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
         if(B.hasPayDate){
           var di = el('input',{type:'date',value:r.payDate}); di.onchange=function(){ r.payDate=di.value; refresh(); };
           r.dateInput = di;
-          tr.appendChild(el('td',{},[di, r.badDate ? el('span',{className:'hint',text:'File says: '+r.badDate+' (not a date)'}) : null]));
+          tr.appendChild(el('td',{},[di, r.badDate ? el('span',{className:'hint',text:'File says: '+r.badDate+' (not a date)'})
+                                         : r.yearGuess ? el('span',{className:'hint',text:'File says: '+r.yearGuess+' (no year; check it)'}) : null]));
         }
         tr.appendChild(r.stateCell);
         tr.appendChild(el('td',{className:'ctr'},[r.sendBox]));
