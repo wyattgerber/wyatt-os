@@ -11,10 +11,11 @@
 
 ## What stays the same
 - The Notes upload tab's **Look up invoices by** choice decides the rules:
-  - **Invoice #:** any customer. The file's first column is the invoice number (external ID). 1 attachment per invoice.
-  - **CASS #:** CAT invoices only (customers under the CAT parent), exactly as the old CAT tab worked. It reads the formatted notes file or the raw CASS export as downloaded, finds the CASS # column by its header, and allows 5 attachments per invoice. Dropping a raw CASS export switches to this lookup by itself.
-  - **Reference #:** any customer. The file's first column is matched to the invoice's reference number field (`otherrefnum`, `CFG.OTHER_REF_FIELD`), ignoring upper/lower case. Several invoices can share one; you pick the right one. 1 attachment per invoice.
-- The server checks the CAT limit again on every search and write, and refuses a CASS # lookup outside CAT invoices.
+  - **Invoice #:** the file's "Invoice #" column, matched to the invoice number (external ID). 1 attachment per invoice.
+  - **CASS #:** the file's "CASS #" (or "Invoice/Pro Number") column, matched to the CASS # field, as the old CAT tab did. Also reads the raw CASS export as downloaded. 5 attachments per invoice. Dropping a raw CASS export switches to this lookup by itself.
+  - **Reference #:** the file's "Reference #" column, matched to the invoice's reference number field (`otherrefnum`, `CFG.OTHER_REF_FIELD`), ignoring upper/lower case. Several invoices can share one; you pick the right one. 1 attachment per invoice.
+  - All three cover any customer. The template has both an Invoice # and a Reference # column: the lookup choice decides which one is used, and rows with nothing in that column are skipped (the page says how many). If no header fits, the first column is used.
+- The ICG # import is limited to customers under the CAT parent, and the server checks that limit again on every search and write.
 - Notes are **appended**. A line that is already in the invoice note is not added again (`CFG.NOTE_MODE`).
 - Attachment limits are in `CFG.ATTACH_MAX_FILES`.
 
