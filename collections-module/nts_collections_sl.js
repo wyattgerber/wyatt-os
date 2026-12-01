@@ -580,7 +580,11 @@ define(['N/search', 'N/record', 'N/https', 'N/file', 'N/log'], (search, record, 
     };
 
     // ------------------------------------------------------------------
-    // ICG # IMPORT: invoice number -> new CASS # (overwrites CFG.CAT_REF_FIELD). CAT invoices only.
+    // ICG # IMPORT: overwrites the CASS # (CFG.CAT_REF_FIELD) with the ICG #. CAT invoices only.
+    //   simple file  (Invoice #, ICG #)                 -> matched on the invoice number
+    //   raw ICG export (Freight Bill ID, Load Description) -> the Load Description is matched to the invoice's
+    //     CURRENT CASS #; a load no invoice carries as its CASS # falls back to the invoice number without its
+    //     trailing letter (1465936 -> 1465936A). Each match says which rule found it (matchedBy).
     // ------------------------------------------------------------------
     const ICG_RE = /^[A-Za-z0-9._\-]{1,40}$/;
 
@@ -596,43 +600,56 @@ define(['N/search', 'N/record', 'N/https', 'N/file', 'N/log'], (search, record, 
         });
         const cat = catCustomerIds();
 
-        // Invoices named in the file (any status). Normally matched on the full invoice number; with byLoad
-        // (the raw ICG export) the file gives the LOAD number, i.e. the invoice number without its trailing
-        // letter, so 1465936 finds 1465936A (and 1465936B, if there is one).
-        const matches = {};
         const byId = {};
-        chunk(Object.keys(invs), CFG.MATCH_CHUNK).forEach((group) => {
-            const orFilter = [];
-            group.forEach((n) => { if (orFilter.length) orFilter.push('OR'); orFilter.push(['tranid', byLoad ? 'startswith' : 'is', n]); });
-            const paged = search.create({
-                type: search.Type.INVOICE,
-                filters: [['mainline', 'is', 'T'], 'AND', ['entity', 'anyof', cat], 'AND', orFilter],
-                columns: ['tranid', 'entity', 'trandate', 'amountremaining', 'status', CFG.CAT_REF_FIELD].map((n) => search.createColumn({ name: n }))
-            }).runPaged({ pageSize: 1000 });
-            paged.pageRanges.forEach((pr) => {
-                paged.fetch({ index: pr.index }).data.forEach((res) => {
-                    const inv = {
-                        id: String(res.id),
-                        tranid: res.getValue('tranid'),
-                        entityInternalId: String(res.getValue('entity') || ''),
-                        billTo: res.getText('entity') || '',
-                        date: res.getValue('trandate'),
-                        amountRemaining: Number(res.getValue('amountremaining') || 0),
-                        invStatus: res.getText('status') || '',
-                        refNow: String(res.getValue(CFG.CAT_REF_FIELD) || '').trim()
-                    };
-                    let key = inv.tranid;
-                    if (byLoad) {
-                        const m = /^(\d+)[A-Za-z]?$/.exec(String(inv.tranid));   // 1465936A -> 1465936 (14659360A is not a match)
-                        if (!m || !invs[m[1]]) return;
-                        key = m[1];
-                    }
-                    matches[key] = matches[key] || [];
-                    matches[key].push(inv);
-                    byId[inv.id] = inv;
+        // One search per chunk of keys (any status, CAT bill-tos only); keyOf(inv) names the file key a result belongs to.
+        const findInvoices = (keys, filterFor, keyOf, matchedBy) => {
+            const found = {};
+            chunk(keys, CFG.MATCH_CHUNK).forEach((group) => {
+                const orFilter = [];
+                group.forEach((n) => { if (orFilter.length) orFilter.push('OR'); orFilter.push(filterFor(n)); });
+                const paged = search.create({
+                    type: search.Type.INVOICE,
+                    filters: [['mainline', 'is', 'T'], 'AND', ['entity', 'anyof', cat], 'AND', orFilter],
+                    columns: ['tranid', 'entity', 'trandate', 'amountremaining', 'status', CFG.CAT_REF_FIELD].map((n) => search.createColumn({ name: n }))
+                }).runPaged({ pageSize: 1000 });
+                paged.pageRanges.forEach((pr) => {
+                    paged.fetch({ index: pr.index }).data.forEach((res) => {
+                        const inv = {
+                            id: String(res.id),
+                            tranid: res.getValue('tranid'),
+                            entityInternalId: String(res.getValue('entity') || ''),
+                            billTo: res.getText('entity') || '',
+                            date: res.getValue('trandate'),
+                            amountRemaining: Number(res.getValue('amountremaining') || 0),
+                            invStatus: res.getText('status') || '',
+                            refNow: String(res.getValue(CFG.CAT_REF_FIELD) || '').trim(),
+                            matchedBy
+                        };
+                        const key = keyOf(inv);
+                        if (!key || !invs[key]) return;
+                        found[key] = found[key] || [];
+                        if (!found[key].some((x) => x.id === inv.id)) found[key].push(inv);
+                    });
                 });
             });
-        });
+            return found;
+        };
+
+        let matches;
+        if (!byLoad) {
+            matches = findInvoices(Object.keys(invs), (n) => ['tranid', 'is', n], (inv) => inv.tranid, 'Invoice #');
+        } else {
+            // 1. the load is the invoice's current CASS #
+            matches = findInvoices(Object.keys(invs), (n) => [CFG.CAT_REF_FIELD, 'is', n], (inv) => inv.refNow, 'CASS #');
+            // 2. loads still unmatched: the invoice number without its trailing letter (1465936A -> 1465936; 14659360A is not a match)
+            const rest = Object.keys(invs).filter((k) => !matches[k]);
+            const byNumber = findInvoices(rest, (n) => ['tranid', 'startswith', n], (inv) => {
+                const m = /^(\d+)[A-Za-z]?$/.exec(String(inv.tranid));
+                return m ? m[1] : '';
+            }, 'Invoice #');
+            Object.keys(byNumber).forEach((k) => { matches[k] = byNumber[k]; });
+        }
+        Object.keys(matches).forEach((k) => matches[k].forEach((inv) => { byId[inv.id] = inv; }));
         attachBillTo(byId);
 
         // who already carries each new number (CAT bill-tos, any status) -> duplicate flagging
@@ -1854,12 +1871,12 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
     var icgRows=[], icgHolders={}, icgFilter='', icgRaw=false, icgNotice='';
 
     root.appendChild(el('div',{className:'panel-intro'},[el('h2',{text:'ICG # import'}),
-      el('p',{text:'Overwrites the CASS # on CAT invoices with the ICG #. Duplicates are flagged before anything is saved.'})]));
+      el('p',{text:'Overwrites the CASS # on CAT invoices with the ICG #. From the raw ICG export, each Load Description is matched to the invoice\'s current CASS # (or, if no invoice carries it, to the invoice number) and replaced with the Freight Bill ID. Duplicates are flagged before anything is saved.'})]));
     var msg = el('div',{className:'msg',attrs:{role:'status','aria-live':'polite'}});
     var pick = el('input',{type:'file',accept:'.zip,.xlsx,.csv,.tsv,.txt'}); pick.hidden = true;
     var drop = el('div',{className:'drop',tabIndex:0,attrs:{role:'button','aria-label':'Choose the ICG file'}},
       [el('strong',{text:'Drop the ICG # file here, or click to browse'}),
-       el('span',{className:'hint',text:'The raw ICG export (Freight Bill ID + Load Description), or a file with the columns Invoice # and ICG #. .csv, .tsv, .xlsx or .zip.'})]);
+       el('span',{className:'hint',text:'The raw ICG export (Freight Bill ID + Load Description, as downloaded), or a file with the columns Invoice # and ICG #. .csv, .tsv, .xlsx or .zip.'})]);
     var chips = el('div',{className:'chips'});
     var applyBtn = el('button',{type:'button',className:'btn primary',text:'Apply ICG # updates',disabled:true});
     var dlBtn = el('button',{type:'button',className:'btn secondary',text:'Download results (CSV)'});
@@ -1953,7 +1970,7 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
         r.cInv = el('td'); r.cBill = el('td'); r.cRef = el('td');
         r.cIcg = el('td',{text:r.icg}); r.cState = el('td',{className:'state'});
         r.allowBox = el('input',{type:'checkbox',attrs:{'aria-label':'Allow duplicate'}}); r.allowBox.onchange=function(){ r.allowDup=r.allowBox.checked; icgRefresh(); };
-        if(!r.matches.length) r.cInv.textContent = r.inv;
+        if(!r.matches.length) r.cInv.textContent = icgRaw ? 'Load '+r.inv : r.inv;
         else if(r.matches.length===1){
           r.cInv.appendChild(el('a',{href:'/app/accounting/transactions/custinvc.nl?id='+r.matches[0].id,target:'_blank',text:r.matches[0].tranid}));
         } else {
@@ -1962,6 +1979,9 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
           sel.value = r.chosen; sel.onchange=function(){ r.chosen=sel.value; icgRefresh(); };
           r.cInv.appendChild(sel);
         }
+        // raw ICG export: which load this row is, and how its invoice was found
+        if(icgRaw && r.matches.length) r.cInv.appendChild(el('span',{className:'hint',
+          text:'Load '+r.inv+' - matched by '+(r.matches[0].matchedBy==='CASS #' ? 'CASS #' : 'invoice #')}));
         [el('td',{className:'ctr'},[r.skipBox]), r.cInv, r.cBill, r.cRef, r.cIcg, r.cState, el('td',{className:'ctr'},[r.allowBox])]
           .forEach(function(td){ tr.appendChild(td); });
         tb.appendChild(tr);

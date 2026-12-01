@@ -16,7 +16,7 @@ One page with three tabs, used to bulk-update collections notes, statuses and pr
 |---|---|---|---|
 | **Notes upload** | Any customer | .xlsx/.csv/.tsv/.zip. The first column is Invoice # (external ID) or Reference # (the user picks which), then Collections Notes, Collections Status, Promised to Pay Date | Collections status, collections notes, promised-to-pay date. Can also send a balance due notice or resend the invoice, with an attachment. |
 | **CAT status upload** | Only customers under the CAT parent customer | The raw CASS export (.zip/.tsv/.xlsx) or the formatted notes file (Invoice/Pro Number, Notes, Status) | Same as Notes upload. Up to 5 attachments per invoice. |
-| **ICG # import** | Only customers under the CAT parent customer | The raw ICG export (Freight Bill ID + Load Description) or a file with Invoice # and ICG # columns | Overwrites the CASS # (`custbody_cat_reference_number`) |
+| **ICG # import** | Only customers under the CAT parent customer | The raw ICG export as downloaded (Freight Bill ID + Load Description; .csv, including NetSuite's UTF-16 tab-separated export) or a file with Invoice # and ICG # columns | Overwrites the CASS # (`custbody_cat_reference_number`) with the Freight Bill ID. Each Load Description is matched to the invoice's current CASS #; if no invoice carries it, to the invoice number without its letter (1465936 → 1465936A). Each row shows which rule matched. |
 
 ## How it works
 1. The user drops a file. It is read in the browser, with no external libraries.
