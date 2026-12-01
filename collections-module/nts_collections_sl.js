@@ -3,24 +3,28 @@
  * @NScriptType Suitelet
  * @NModuleScope SameAccount
  *
- * NTS - Collections  (one Suitelet, three tabs)
+ * NTS - Collections  (one Suitelet, two tabs)
  * ---------------------------------------------------------------
  * Replaces two scripts:
- *   nts_collections_notes_portal_sl.js  (NTS - Collections Portal)   -> tab "Notes Upload"
- *   nts_invoice_status_upload_sl.js     (NTS - CAT Collections)      -> tabs "CAT Status Upload" and "ICG # Import"
+ *   nts_collections_notes_portal_sl.js  (NTS - Collections Portal)
+ *   nts_invoice_status_upload_sl.js     (NTS - CAT Collections)
  *
  * Tabs
- *   notes  Notes Upload       Any customer. The file's FIRST column is looked up as Invoice # (external ID)
- *                             or Reference # (CFG.REF_FIELDS), chosen on the page.
- *   cat    CAT Status Upload  Only invoices under the CAT parent customer. Takes the raw CASS export
- *                             (.zip/.tsv/.xlsx) or the formatted notes file (Invoice/Pro Number, Notes, Status).
- *   icg    ICG # Import       Only CAT invoices. Overwrites CFG.CAT_REF_FIELD with the ICG #.
- *   Open a tab directly with &tab=notes|cat|icg on the deployment URL. CFG.TABS turns tabs off.
+ *   notes  Notes Upload   "Look up invoices by" picks how the file's numbers are matched:
+ *            Invoice # (external ID)  any customer; the file's FIRST column is the invoice's external ID.
+ *            Reference # (CASS #)     CAT invoices only (customers under the CAT parent); what the old CAT
+ *                                     Collections tab did. Takes the formatted notes file (Invoice/Pro Number,
+ *                                     Notes, Status) or the raw CASS export as downloaded (.zip/.tsv/.xlsx);
+ *                                     dropping a raw CASS export switches the lookup to this automatically.
+ *   icg    ICG # Import   CAT invoices only. Overwrites CFG.CAT_REF_FIELD with the ICG #.
+ *   Open a tab with &tab=notes|icg on the deployment URL (&tab=cat, the old CAT tab, opens Notes with
+ *   Reference # selected). CFG.TABS turns tabs off.
  *
- * Every request names its scope ('all' for the Notes tab, 'cat' for the CAT tabs). The server applies that
- * scope's customer guard to every search and write, and refuses a scope whose tab is switched off.
+ * Every request names its scope: 'all' (Invoice # lookup) or 'cat' (Reference # lookup and the ICG tab).
+ * The server applies that scope's customer guard to every search and write, refuses a Reference # lookup
+ * outside the CAT scope, and refuses a scope whose tab is switched off.
  *
- * Status/notes flow (both upload tabs)
+ * Status/notes flow
  *   1. A status file (.xlsx/.csv/.tsv/.zip) is parsed IN THE BROWSER by a built-in reader (no libraries).
  *   2. Rows are matched to OPEN invoices (server-side search).
  *   3. Review in the grid: several invoices for one number -> red, user picks one; no status -> blue,
@@ -29,10 +33,8 @@
  *      batches so each request has its own governance budget. One invoice failing never stops a batch,
  *      and nothing is auto-retried.
  *
- * Notes: CFG.NOTE_MODE sets, per scope, whether the grid's note REPLACES the invoice's notes field
- * ('replace', what the old Collections Portal did) or is APPENDED as a new line ('append', what the CAT
- * script does; a line that is already there is not added twice). Field changes are still captured in
- * the invoice's System Notes.
+ * Notes are APPENDED to the invoice's notes field as a new line (CFG.NOTE_MODE); a line that is already
+ * there is not added twice. Field changes are still captured in the invoice's System Notes.
  *
  * Restrict the deployment to the AR roles that should use it.
  */
@@ -42,9 +44,9 @@ define(['N/search', 'N/record', 'N/https', 'N/file', 'N/log'], (search, record, 
     // CONFIG
     // ------------------------------------------------------------------
     const CFG = {
-        // Tabs shown on the page (and scopes the server accepts). Remove 'notes' to switch off the
-        // all-customer upload; remove 'cat' and 'icg' to switch off the CAT tabs.
-        TABS: ['notes', 'cat', 'icg'],
+        // Tabs shown on the page (and scopes the server accepts): 'notes' (Notes upload, both lookups) and
+        // 'icg' (ICG # import).
+        TABS: ['notes', 'icg'],
 
         // Invoice body field(s) holding the customer's reference / pro / CASS number.
         // The "Reference #" lookup and the CAT upload match a row if ANY of these equals the file's number.
@@ -110,7 +112,7 @@ define(['N/search', 'N/record', 'N/https', 'N/file', 'N/log'], (search, record, 
         }
     };
 
-    const SCOPE_TABS = { all: ['notes'], cat: ['cat', 'icg'] };
+    const SCOPE_TABS = { all: ['notes'], cat: ['notes', 'icg'] };
     const SCOPE_DENIED = { all: 'That is not an invoice.', cat: 'This invoice is not under the CAT parent customer.' };
 
     // ------------------------------------------------------------------
@@ -258,6 +260,7 @@ define(['N/search', 'N/record', 'N/https', 'N/file', 'N/log'], (search, record, 
     const matchRows = (rows, includeAll, by, scope) => {
         if (!Array.isArray(rows) || rows.length > CFG.MAX_ROWS) throw new Error('Too many rows in one request.');
         if (by !== 'extid' && by !== 'ref') throw new Error('Choose how to look up the invoices (Invoice # or Reference #).');
+        if (by === 'ref' && scope !== 'cat') throw new Error('Reference # (CASS #) lookups are for CAT invoices only.');
         const byExt = by === 'extid';
         const norm = (k) => (byExt ? String(k).trim().toLowerCase() : String(k).trim());   // external IDs are not case-sensitive
         const ents = scopeEntities(scope);
@@ -724,7 +727,9 @@ define(['N/search', 'N/record', 'N/https', 'N/file', 'N/log'], (search, record, 
     };
 
     const renderPage = (tabParam) => {
-        const tabs = ['notes', 'cat', 'icg'].filter((t) => CFG.TABS.indexOf(t) >= 0);
+        const tabs = ['notes', 'icg'].filter((t) => CFG.TABS.indexOf(t) >= 0);
+        const asked = String(tabParam || '');
+        const wantRef = asked === 'cat';                     // old CAT tab link -> Notes with Reference # selected
         const boot = {
             statuses: loadStatuses(),
             hasPayDate: !!CFG.PAY_DATE_FIELD,
@@ -737,7 +742,8 @@ define(['N/search', 'N/record', 'N/https', 'N/file', 'N/log'], (search, record, 
             attachMaxTotal: CFG.ATTACH_MAX_TOTAL,
             noteMode: CFG.NOTE_MODE,
             tabs,
-            tab: tabs.indexOf(String(tabParam || '')) >= 0 ? String(tabParam) : tabs[0]
+            tab: wantRef && tabs.indexOf('notes') >= 0 ? 'notes' : (tabs.indexOf(asked) >= 0 ? asked : tabs[0]),
+            lookup: wantRef ? 'ref' : 'extid'
         };
         const bootJson = JSON.stringify(boot).replace(/</g, '\\u003c');
         const logo = CFG.LOGO_URL ? '<img class="logo" src="' + escAttr(CFG.LOGO_URL) + '" alt="Nussbaum">' : '';
@@ -852,6 +858,7 @@ main{padding:var(--space-5) var(--space-6) var(--space-7)}
 .lookup{border:0;margin:0 0 var(--space-4);padding:0;display:flex;gap:var(--space-5);align-items:center;flex-wrap:wrap}
 .lookup legend{float:left;margin-right:var(--space-2);font:400 14px/1.3 var(--font-display);letter-spacing:.06em;text-transform:uppercase;color:var(--fg-1)}
 .lookup label{display:flex;align-items:center;gap:var(--space-2);cursor:pointer}
+.lookup .tag{font-size:12px;color:var(--fg-3)}
 input[type=radio],input[type=checkbox]{accent-color:var(--nb-red);width:16px;height:16px;margin:0}
 
 /* drop zone */
@@ -1360,31 +1367,30 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
   }
 
   // ===================================================================
-  // STATUS / NOTES UPLOAD  (one instance per upload tab)
-  //   P.scope     'all' | 'cat'  (server applies that scope's customer guard)
-  //   P.lookup    true: the user chooses Invoice # (external ID) or Reference #; false: Reference # only
-  //   P.raw       accept the raw CASS export
+  // STATUS / NOTES UPLOAD
+  //   Invoice # (external ID)  scope 'all': any customer, the first column is the key.
+  //   Reference # (CASS #)     scope 'cat': CAT invoices only, the key column is found by its header, and the raw
+  //                            CASS export is read as the old CAT tab read it. The server enforces the CAT limit.
   // ===================================================================
   function StatusTool(root, P){
     var rows=[], filter='', notice='', lastGrid=null, hasBilled=false, widenCache={};
-    var curBy = P.lookup ? 'extid' : 'ref';
-    var append = B.noteMode[P.scope]==='append';
-    var maxFiles = (B.attachMaxFiles && B.attachMaxFiles[P.scope]) || 1;
+    var curBy = B.lookup==='ref' ? 'ref' : 'extid';
+    function scope(){ return curBy==='ref' ? 'cat' : 'all'; }
+    function append(){ return B.noteMode[scope()]==='append'; }
+    function maxFiles(){ return (B.attachMaxFiles && B.attachMaxFiles[scope()]) || 1; }
     var statusByName = {};
     B.statuses.forEach(function(s){ statusByName[s.name.toLowerCase()] = s.id; });
 
     // ---------- layout ----------
     var byExt, byRef;
     root.appendChild(el('div',{className:'panel-intro'},[el('h2',{text:P.title}), el('p',{text:P.intro})]));
-    if(P.lookup){
-      byExt = el('input',{type:'radio',name:P.key+'-by',checked:true});
-      byRef = el('input',{type:'radio',name:P.key+'-by'});
-      root.appendChild(el('fieldset',{className:'lookup'},[
-        el('legend',{text:'Look up invoices by'}),
-        el('label',{},[byExt,'Invoice # (external ID)']),
-        el('label',{},[byRef,'Reference # (CASS #)'])
-      ]));
-    }
+    byExt = el('input',{type:'radio',name:P.key+'-by',checked:curBy==='extid'});
+    byRef = el('input',{type:'radio',name:P.key+'-by',checked:curBy==='ref'});
+    root.appendChild(el('fieldset',{className:'lookup'},[
+      el('legend',{text:'Look up invoices by'}),
+      el('label',{title:'Any customer'},[byExt,'Invoice # (external ID)']),
+      el('label',{title:'Invoices under the CAT parent customer only'},[byRef,'Reference # (CASS #)',el('span',{className:'tag',text:'CAT invoices only'})])
+    ]));
     var msg = el('div',{className:'msg',attrs:{role:'status','aria-live':'polite'}});
     var pick = el('input',{type:'file',accept:'.xlsx,.csv,.tsv,.txt,.zip'}); pick.hidden = true;
     var drop = el('div',{className:'drop',tabIndex:0,attrs:{role:'button','aria-label':'Choose the status file'}},
@@ -1404,16 +1410,21 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
     function say(t, isErr){ msg.textContent = t || ''; msg.className = 'msg'+(isErr ? ' err' : ''); }
     wireDrop(drop, pick, function(f){ readInto(f, say, ingest); });
 
-    function keyName(){ return curBy==='ref' ? (P.refName || 'Reference #') : 'Invoice #'; }
-    function byLabel(){ return curBy==='ref' ? keyName() : 'Invoice # (external ID)'; }
+    function keyName(){ return curBy==='ref' ? 'CASS #' : 'Invoice #'; }
+    function byLabel(){ return curBy==='ref' ? 'Reference # (CASS #)' : 'Invoice # (external ID)'; }
 
     function ingest(grid){
       lastGrid = grid;
-      var res = parseNotesGrid(grid, {hasPayDate:B.hasPayDate, cassMap:B.cassStatusMap, allowRaw:P.raw, findKey:!P.lookup});
+      var res = parseNotesGrid(grid, {hasPayDate:B.hasPayDate, cassMap:B.cassStatusMap, allowRaw:true, findKey:curBy==='ref'});
       if(res.error) return say(res.error,true);
+      var switched = '';
+      if(res.raw && curBy!=='ref'){                     // a raw CASS export is always a CASS # (CAT) lookup
+        curBy = 'ref'; byRef.checked = true; widenCache = {};
+        switched = 'This is a raw CASS export, so the lookup was switched to Reference # (CASS #), CAT invoices only. ';
+      }
       if(res.rows.length>B.maxRows) return say('The file has '+res.rows.length+' rows; the limit is '+B.maxRows+'.',true);
       hasBilled = res.hasBilled;
-      notice = (res.ignored ? 'Ignored '+res.ignored+' row(s) with no usable CASS # (for example "'+res.firstIgnored+'"). ' : '')
+      notice = switched + (res.ignored ? 'Ignored '+res.ignored+' row(s) with no usable CASS # (for example "'+res.firstIgnored+'"). ' : '')
              + (res.badDates ? res.badDates+' row(s) have a Promised to Pay Date that could not be read; those dates were ignored. ' : '')
              + (res.yearGuesses ? res.yearGuesses+' Promised to Pay Date(s) in the file have no year; the year closest to today was used. Check them before applying, or save the file as .xlsx to keep the year. ' : '');
       rows = res.rows; widenCache = {}; runMatch();
@@ -1428,7 +1439,7 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
       var all = {};
       batches.reduce(function(p,b){
         return p.then(function(){
-          return api({action:'match',scope:P.scope,by:curBy,rows:b.map(function(x){ return {pro:x}; })}).then(function(j){
+          return api({action:'match',scope:scope(),by:curBy,rows:b.map(function(x){ return {pro:x}; })}).then(function(j){
             Object.keys(j.matches).forEach(function(k){ all[k]=j.matches[k]; });
           });
         });
@@ -1460,7 +1471,7 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
         rows = kept;
         G.busy=false;
         var hits = rows.filter(function(r){ return r.matches.length; }).length;
-        var none = hits===0 ? 'No open invoices matched by '+byLabel()+'.'+(P.lookup ? ' Check that the "Look up invoices by" choice fits the first column of your file. ' : ' ') : '';
+        var none = hits===0 ? 'No open invoices matched by '+byLabel()+'.'+' Check that the "Look up invoices by" choice fits your file'+(curBy==='ref' ? ' (Reference # only finds CAT invoices). ' : '. ') : '';
         say(notice + none + (olderDropped ? 'Repeated CASS #s: kept the most recent Process/Reject Date, dropped '+olderDropped+' older row(s). ' : '')
                    + (merged ? 'Merged '+merged+' identical repeated row(s).' : ''), !!none);
         build();
@@ -1485,7 +1496,7 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
     }
     function noteChange(r,m){
       if(!r.notes || !m) return false;
-      return append ? !noteHasLine(m.lastNote, r.notes) : r.notes!==m.lastNote;
+      return append() ? !noteHasLine(m.lastNote, r.notes) : r.notes!==m.lastNote;
     }
     function dupCount(){
       var c = {}; rows.forEach(function(r){ if(r.chosen && !r.skip) c[r.chosen]=(c[r.chosen]||0)+1; }); return c;
@@ -1514,7 +1525,7 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
     // (open or not) into the Invoice dropdown so the user can pick the right one per row.
     function widen(pro){
       if(curBy==='extid' || widenCache[pro]) return;   // an external ID is unique, so there is nothing to widen
-      widenCache[pro] = api({action:'matchall',scope:P.scope,by:curBy,rows:[{pro:pro}]}).then(function(j){
+      widenCache[pro] = api({action:'matchall',scope:scope(),by:curBy,rows:[{pro:pro}]}).then(function(j){
         var list = j.matches[pro] || [];
         rows.forEach(function(x){
           if(x.pro!==pro) return;
@@ -1531,7 +1542,7 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
     function attachTotal(r){ return (r.attachments||[]).reduce(function(s,a){ return s+a.size; },0); }
     function renderFileCell(r){
       var c = r.fileCell; c.innerHTML='';
-      var word = maxFiles>1 ? 'Attach files' : 'Attach file';
+      var word = maxFiles()>1 ? 'Attach files' : 'Attach file';
       var why = 'Sent with the balance due notice or the resent invoice';
       if(!(r.sendBD || r.resendInv)){ c.appendChild(el('div',{className:'afile off',text:word,title:'Tick Send balance due or Resend invoice first'})); return; }
       r.attachments.forEach(function(a,i){
@@ -1539,12 +1550,12 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
         x.onclick=function(){ r.attachments.splice(i,1); renderFileCell(r); };
         c.appendChild(el('div',{className:'afile has'},[el('b',{text:a.name}),' ('+sizeText(a.size)+')',x]));
       });
-      if(r.attachments.length >= maxFiles){
-        if(maxFiles>1) c.appendChild(el('span',{className:'hint',text:'Maximum of '+maxFiles+' files'}));
+      if(r.attachments.length >= maxFiles()){
+        if(maxFiles()>1) c.appendChild(el('span',{className:'hint',text:'Maximum of '+maxFiles()+' files'}));
         return;
       }
       var z = el('div',{className:'afile',tabIndex:0,attrs:{role:'button'},text: r.attachments.length ? 'Add more' : word, title:why});
-      var inp = el('input',{type:'file',multiple:maxFiles>1,accept:'.pdf,.jpg,.jpeg,.png,.doc,.docx,.xls,.xlsx'}); inp.hidden = true;
+      var inp = el('input',{type:'file',multiple:maxFiles()>1,accept:'.pdf,.jpg,.jpeg,.png,.doc,.docx,.xls,.xlsx'}); inp.hidden = true;
       z.onclick=function(){ inp.click(); };
       z.onkeydown=function(e){ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); inp.click(); } };
       inp.onchange=function(){ takeAttach(r,inp.files); };
@@ -1563,13 +1574,13 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
     }
     function takeAttach(r,list){
       var files = Array.prototype.slice.call(list||[]); if(!files.length) return;
-      var room = maxFiles - r.attachments.length, total = attachTotal(r), pending = [], problems = [];
+      var room = maxFiles() - r.attachments.length, total = attachTotal(r), pending = [], problems = [];
       files.forEach(function(f){
         if(r.attachments.some(function(a){ return a.name===f.name && a.size===f.size; }) ||
            pending.some(function(p){ return p.name===f.name && p.size===f.size; })) return;           // same file dropped twice
         if(!ATTACH_OK.test(f.name)){ problems.push(f.name+' (not PDF, JPG, PNG, Word or Excel)'); return; }
         if(f.size > ATTACH_MAX){ problems.push(f.name+' ('+sizeText(f.size)+'; limit 5 MB each)'); return; }
-        if(pending.length >= room){ problems.push(f.name+' (limit of '+maxFiles+' file'+(maxFiles>1?'s':'')+' per invoice)'); return; }
+        if(pending.length >= room){ problems.push(f.name+' (limit of '+maxFiles()+' file'+(maxFiles()>1?'s':'')+' per invoice)'); return; }
         if(total + f.size > B.attachMaxTotal){ problems.push(f.name+' (would pass the '+sizeText(B.attachMaxTotal)+' total limit)'); return; }
         total += f.size; pending.push(f);
       });
@@ -1585,10 +1596,10 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
       work.hidden = false;
       // [header, class, fixed px] or [header, class, 0, share of the rest, minimum px]
       var heads = [['Skip','ctr',40],[keyName()+' (file)','',0,7,66],['Invoice','',0,7,66],['Bill-To','',0,7,66],['Open amount','num',84]];
-      if(hasBilled) heads.push([P.billedHead,'num',84]);
-      heads.push(['Current note','',0,13,100],[append ? 'Note to add' : 'New note','',0,22,160],['Current status','',0,8,70],['New status','',164]);
+      if(hasBilled) heads.push([curBy==='ref' ? 'Amount billed (CASS)' : 'Amount billed (file)','num',84]);
+      heads.push(['Current note','',0,13,100],[append() ? 'Note to add' : 'New note','',0,22,160],['Current status','',0,8,70],['New status','',164]);
       if(B.hasPayDate) heads.push(['Promised to pay','',138]);
-      heads.push(['State','',76],['Send balance due','ctr',72],['Resend invoice','ctr',72],[maxFiles>1 ? 'Attachments' : 'Attachment','',104]);
+      heads.push(['State','',76],['Send balance due','ctr',72],['Resend invoice','ctr',72],[maxFiles()>1 ? 'Attachments' : 'Attachment','',104]);
       colSpec = heads; cols.innerHTML=''; thead.innerHTML='';
       heads.forEach(function(){ cols.appendChild(el('col')); });
       thead.appendChild(el('tr',{},heads.map(function(h){ return el('th',{className:h[1]||'',text:h[0],attrs:{scope:'col'}}); })));
@@ -1624,7 +1635,7 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
         // The note is ONE line in the invoice's notes field, so Enter is ignored and pasted line breaks become spaces;
         // the box still wraps the text onto as many visual lines as it needs.
         var ni = el('textarea',{className:'note',rows:1,value:r.notes,
-                                title: append ? 'Added below the invoice\'s existing note' : 'Replaces the invoice\'s note'});
+                                title: append() ? 'Added below the invoice\'s existing note' : 'Replaces the invoice\'s note'});
         ni.onkeydown=function(e){ if(e.key==='Enter') e.preventDefault(); };
         ni.oninput=function(){
           if(/[\r\n]/.test(ni.value)) ni.value = ni.value.replace(/\s*[\r\n]+\s*/g,' ');
@@ -1766,7 +1777,7 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
       var already = sendRows.filter(function(r){ var m=matchOf(r); return m.lastNote.indexOf('Balance due sent')>=0 && m.lastNote.indexOf(today)>=0; }).length;
       var alreadyRe = resendRows.filter(function(r){ var m=matchOf(r); return m.lastNote.indexOf('Invoice resent')>=0 && m.lastNote.indexOf(today)>=0; }).length;
       var text = 'Update '+todo.length+' invoice(s) in NetSuite?\n\n'
-               + (append ? 'Notes are added below each invoice\'s existing note.' : 'Notes replace each invoice\'s existing note.');
+               + (append() ? 'Notes are added below each invoice\'s existing note.' : 'Notes replace each invoice\'s existing note.');
       if(sendRows.length) text += '\n\nThis will also EMAIL a balance due notice to the customer for '+sendRows.length+' invoice(s).';
       if(already) text += '\nNote: '+already+' of those already show a balance due sent today.';
       if(resendRows.length) text += '\n\nThis will also RESEND the invoice by email for '+resendRows.length+' invoice(s).';
@@ -1783,7 +1794,7 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
         r.attachments.forEach(function(a){
           up = up.then(function(){
             if(r.state==='failed') return;
-            return api({action:'upload',scope:P.scope,id:r.chosen,name:a.name,b64:a.b64})
+            return api({action:'upload',scope:scope(),id:r.chosen,name:a.name,b64:a.b64})
               .then(function(j){ r.fileIds.push(j.fileId); })
               .catch(function(e){ r.state='failed'; r.msg='Attachment upload failed ('+a.name+') - nothing was sent or updated: '+e.message; });
           });
@@ -1815,7 +1826,7 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
                       setDate:!!dateWrite(r),
                       addNote:noteChange(r,m)};
             });
-            return api({action:'commit',scope:P.scope,items:items}).then(function(j){
+            return api({action:'commit',scope:scope(),items:items}).then(function(j){
               j.results.forEach(function(res,idx){
                 var r=b[idx], errs=[];
                 if(res.sendError) errs.push('balance due NOT sent: '+res.sendError);
@@ -1842,7 +1853,7 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
         if(st==='nochange'||st==='ready') return;
         lines.push([r.n,r.pro,r.notes,r.statusText,labelOf(st)+(r.msg?' - '+r.msg:'')].map(q).join(','));
       });
-      downloadCsv(lines, P.csvName);
+      downloadCsv(lines, curBy==='ref' ? 'status_upload_exceptions.csv' : 'collections_notes_exceptions.csv');
     };
     resetBtn.onclick = function(){ if(G.busy) return; rows=[]; lastGrid=null; filter=''; work.hidden=true; say(''); };
 
@@ -1859,7 +1870,7 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
       curBy = want; widenCache = {};
       if(rows.length && lastGrid) ingest(lastGrid);
     }
-    if(P.lookup){ byExt.onchange = chooseBy; byRef.onchange = chooseBy; }
+    byExt.onchange = chooseBy; byRef.onchange = chooseBy;
     return { refit: refit };
   }
 
@@ -2061,15 +2072,9 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
   // ===================================================================
   var TAB_DEFS = {
     notes: {label:'Notes upload', make:function(root){ return StatusTool(root,{
-      key:'notes', scope:'all', lookup:true, raw:false, title:'Notes upload',
-      intro:'Any customer. Drop a status file, review the matches, then apply notes, statuses and pay dates to open invoices.',
-      dropHint:'.xlsx or .csv. Columns: Invoice # (or Reference #, to fit the choice above), Collections Notes, Collections Status, Promised to Pay Date.',
-      billedHead:'Amount billed (file)', csvName:'collections_notes_exceptions.csv'}); }},
-    cat: {label:'CAT status upload', make:function(root){ return StatusTool(root,{
-      key:'cat', scope:'cat', lookup:false, raw:true, refName:'CASS #', title:'CAT status upload',
-      intro:'Invoices under the CAT parent customer only. Takes the raw CASS export as it comes, or the formatted notes file.',
-      dropHint:'The raw CASS export (.zip, .tsv or .xlsx) or the formatted notes file (Invoice/Pro Number, Notes, Status).',
-      billedHead:'Amount billed (CASS)', csvName:'status_upload_exceptions.csv'}); }},
+      key:'notes', title:'Notes upload',
+      intro:'Drop a status file, review the matches, then apply notes, statuses and pay dates to open invoices. Invoice # finds any customer\'s invoices; Reference # (CASS #) finds CAT invoices only and also reads the raw CASS export as downloaded.',
+      dropHint:'.xlsx, .csv, .tsv or .zip. Columns: Invoice # or CASS # (to fit the choice above), Collections Notes, Collections Status, Promised to Pay Date. Or the raw CASS export, as downloaded.'}); }},
     icg: {label:'ICG # import', make:function(root){ IcgTool(root); }}
   };
   var tabBtns = {}, panels = {}, tools = {};

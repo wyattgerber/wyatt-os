@@ -4,15 +4,18 @@
 
 | Old script | Old file | Now |
 |---|---|---|
-| NTS - Collections Portal | `nts_collections_notes_portal_sl.js` | **Notes upload** tab (`&tab=notes`) |
-| NTS - CAT Collections | `nts_invoice_status_upload_sl.js` | **CAT status upload** (`&tab=cat`) and **ICG # import** (`&tab=icg`) tabs |
+| NTS - Collections Portal | `nts_collections_notes_portal_sl.js` | **Notes upload** tab (`&tab=notes`), lookup **Invoice # (external ID)** |
+| NTS - CAT Collections | `nts_invoice_status_upload_sl.js` | **Notes upload** tab, lookup **Reference # (CASS #)** (`&tab=cat` still opens it that way), and the **ICG # import** tab (`&tab=icg`) |
 
 `NTS - Collections Emails` (`nts_ar_dunning_mr.js`) is a Map/Reduce, a different script type, so it stays separate.
 
 ## What stays the same
-- Each tab keeps its old rules. The Notes tab covers any customer. The CAT tabs are limited to customers under the CAT parent, and the server checks that limit again on every search and write.
-- Both tabs **append** notes. A line that is already in the invoice note is not added again (`CFG.NOTE_MODE`).
-- Attachments: 1 file per invoice on the Notes tab and 5 on the CAT tab (`CFG.ATTACH_MAX_FILES`).
+- The Notes upload tab's **Look up invoices by** choice decides the rules:
+  - **Invoice # (external ID):** any customer. The file's first column is the invoice number. 1 attachment per invoice.
+  - **Reference # (CASS #):** CAT invoices only (customers under the CAT parent), exactly as the old CAT tab worked. It reads the formatted notes file or the raw CASS export as downloaded, finds the CASS # column by its header, and allows 5 attachments per invoice. Dropping a raw CASS export switches to this lookup by itself.
+- The server checks the CAT limit again on every search and write, and refuses a Reference # lookup outside CAT invoices.
+- Notes are **appended**. A line that is already in the invoice note is not added again (`CFG.NOTE_MODE`).
+- Attachment limits are in `CFG.ATTACH_MAX_FILES`.
 
 ## Small changes
 - The Notes tab now also accepts `.zip` files.
@@ -22,7 +25,7 @@
 ## Deploy (sandbox first)
 1. Upload `nts_collections_sl.js` to the File Cabinet.
 2. Either point the existing **NTS - Collections Portal** script record at the new file, which keeps its URL, or create a new script record.
-3. Limit the deployment to the AR roles. If only some of them should see the CAT tabs, use two deployments of this script and set `CFG.TABS` for each, or ask for a script parameter.
+3. Limit the deployment to the AR roles. `CFG.TABS` turns off the ICG # import tab if some roles should not have it (use a second deployment for those roles).
 4. Once it is verified, inactivate the **NTS - CAT Collections** deployment.
 
 ## Nussbaum theme

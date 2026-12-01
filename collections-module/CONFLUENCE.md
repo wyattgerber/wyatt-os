@@ -10,12 +10,12 @@
 | **Audience** | AR roles that the deployment is restricted to |
 
 ## What it does
-One page with three tabs, used to bulk-update collections notes, statuses and promised-to-pay dates on invoices from a file. Open a tab directly by adding `&tab=notes`, `&tab=cat` or `&tab=icg` to the deployment URL.
+One page with two tabs, used to bulk-update collections notes, statuses and promised-to-pay dates on invoices from a file, and to replace CASS #s with ICG #s. Open a tab directly by adding `&tab=notes` or `&tab=icg` to the deployment URL. Old links with `&tab=cat` open the Notes upload tab with Reference # (CASS #) selected.
 
 | Tab | Customers | What it takes | What it changes |
 |---|---|---|---|
-| **Notes upload** | Any customer | .xlsx/.csv/.tsv/.zip. The first column is Invoice # (external ID) or Reference # (the user picks which), then Collections Notes, Collections Status, Promised to Pay Date | Collections status, collections notes, promised-to-pay date. Can also send a balance due notice or resend the invoice, with an attachment. |
-| **CAT status upload** | Only customers under the CAT parent customer | The raw CASS export (.zip/.tsv/.xlsx) or the formatted notes file (Invoice/Pro Number, Notes, Status) | Same as Notes upload. Up to 5 attachments per invoice. |
+| **Notes upload**, lookup **Invoice # (external ID)** | Any customer | .xlsx/.csv/.tsv/.zip. First column Invoice #, then Collections Notes, Collections Status, Promised to Pay Date | Collections status, collections notes, promised-to-pay date. Can also send a balance due notice or resend the invoice, with 1 attachment. |
+| **Notes upload**, lookup **Reference # (CASS #)** (replaces the old CAT status upload tab) | Only customers under the CAT parent customer | The formatted notes file (CASS # / Invoice/Pro Number, Notes, Status) or the raw CASS export as downloaded (.zip/.tsv/.xlsx). Dropping a raw CASS export selects this lookup by itself. | Same as above, with up to 5 attachments per invoice. From a raw CASS export, the note, status and paid date are worked out from the CASS columns. |
 | **ICG # import** | Only customers under the CAT parent customer | The raw ICG export as downloaded (Freight Bill ID + Load Description; .csv, including NetSuite's UTF-16 tab-separated export) or a file with Invoice # and ICG # columns | Overwrites the CASS # (`custbody_cat_reference_number`) with the Freight Bill ID. Each Load Description is matched to the invoice's current CASS #; if no invoice carries it, to the invoice number without its letter (1465936 → 1465936A). Each row shows which rule matched. |
 
 ## How it works
@@ -27,7 +27,7 @@ One page with three tabs, used to bulk-update collections notes, statuses and pr
 3. **Apply** stays disabled until every highlighted row is fixed or skipped. Updates are sent in small batches. If one invoice fails, the rest of the batch still goes through, and nothing is retried automatically.
 4. Exceptions and results can be downloaded as a CSV.
 
-**Notes are appended on both tabs.** A new note goes on its own line under the invoice's existing note. A line that is already there is not added twice, so uploading the same file again changes nothing. Each email that goes out adds a line such as "Balance due sent on 11/19/26". Past 4,000 characters, the oldest lines are dropped. Every change still appears in the invoice's System Notes.
+**Notes are appended.** A new note goes on its own line under the invoice's existing note. A line that is already there is not added twice, so uploading the same file again changes nothing. Each email that goes out adds a line such as "Balance due sent on 11/19/26". Past 4,000 characters, the oldest lines are dropped. Every change still appears in the invoice's System Notes.
 
 ## Fields used
 - `custbody_collections_status`: collections status, from the Note Type list. "System Logged Note" is hidden.
@@ -36,12 +36,12 @@ One page with three tabs, used to bulk-update collections notes, statuses and pr
 - `custbody_cat_reference_number`: reference / CASS / ICG #.
 
 ## Configuration (the `CFG` block at the top of the script)
-- `TABS`: which tabs are shown. The server also refuses requests for a tab that is switched off.
-- `CAT_PARENT_ID` / `CAT_PARENT_NAME`: sets which customers the CAT tabs can see. If the parent can't be found, the CAT tabs stop with a message instead of matching anything.
+- `TABS`: which tabs are shown (`notes`, `icg`). The server also refuses requests for a tab that is switched off.
+- `CAT_PARENT_ID` / `CAT_PARENT_NAME`: sets which customers the Reference # (CASS #) lookup and the ICG tab can see. If the parent can't be found, they stop with a message instead of matching anything.
 - `CASS_STATUS_MAP`: maps CASS results to NetSuite statuses.
-- `NOTE_MODE`: `append` on both tabs.
+- `NOTE_MODE`: `append` for both lookups.
 - `ATTACH_FOLDER_ID` (2126, "Balance Due Invoices"): must match the Balance Due Suitelet's upload folder.
-- `ATTACH_MAX_FILES`: 1 on the Notes tab, 5 on the CAT tab. More than one file per email needs the Balance Due Suitelet to read the `fileids` field. Until it does, only the first file is attached.
+- `ATTACH_MAX_FILES`: 1 for the Invoice # lookup, 5 for the Reference # (CASS #) lookup. More than one file per email needs the Balance Due Suitelet to read the `fileids` field. Until it does, only the first file is attached.
 - `LOGO_URL` / `FONT_URLS`: File Cabinet URLs for the Nussbaum logo and Univers fonts. The fonts are licensed for internal use only, so they must not be in a folder that is "Available Without Login".
 
 ## Look
@@ -51,3 +51,4 @@ The page follows the Nussbaum design system: black header, condensed all-caps he
 | Date | Change |
 |---|---|
 | 11/19/2026 | Combined the Collections Portal and CAT Collections Suitelets into one script with three tabs. Notes are now appended on both tabs. Applied the Nussbaum theme. |
+| 12/1/2026 | Removed the CAT status upload tab: the Notes upload tab's Reference # (CASS #) lookup now does what it did (CAT invoices only, raw CASS export). Added dark mode (settings menu), wider date reading, a grid that fits the page with wrapping notes, and CASS #-first matching in the ICG # import. |
