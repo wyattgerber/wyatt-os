@@ -794,12 +794,26 @@ a:hover{color:var(--accent-hover);text-decoration-color:var(--accent-hover)}
 .masthead{background:var(--bg-inverse);color:var(--fg-inverse);padding:var(--space-5) var(--space-6);display:flex;align-items:center;gap:var(--space-5);
           border-bottom:1px solid var(--border-subtle)}
 .masthead .spacer{flex:1}
-.theme-toggle{appearance:none;display:inline-flex;align-items:center;gap:var(--space-2);background:none;color:var(--fg-inverse);cursor:pointer;
-              border:1px solid var(--nb-gray-50);border-radius:var(--radius-1);padding:var(--space-2) var(--space-3);
-              font:400 13px/1 var(--font-display);letter-spacing:.06em;text-transform:uppercase;transition:border-color 150ms var(--ease)}
-.theme-toggle:hover{border-color:var(--nb-white)}
-.theme-toggle svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
-.theme-toggle .sun{display:none} :root[data-theme=dark] .theme-toggle .sun{display:block} :root[data-theme=dark] .theme-toggle .moon{display:none}
+/* settings menu (top right) */
+.settings{position:relative;align-self:flex-start}
+.settings-btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;padding:0;background:none;
+              color:var(--nb-white);border:1px solid var(--nb-gray-50);border-radius:var(--radius-1);cursor:pointer;
+              transition:border-color 150ms var(--ease),background-color 150ms var(--ease)}
+.settings-btn:hover,.settings-btn[aria-expanded=true]{border-color:var(--nb-white);background:var(--nb-gray-90)}
+.settings-btn svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.settings-panel{position:absolute;top:calc(100% + var(--space-2));right:0;z-index:10;width:260px;background:var(--bg-1);color:var(--fg-1);
+                border:1px solid var(--border-subtle);border-radius:var(--radius-2);box-shadow:0 4px 12px rgba(0,0,8,.18);padding:var(--space-4)}
+.settings-panel h2{font:700 12px/1.3 var(--font-display);letter-spacing:.18em;text-transform:uppercase;color:var(--fg-accent);margin:0 0 var(--space-3)}
+.setting-row{display:flex;align-items:center;justify-content:space-between;gap:var(--space-4);cursor:pointer}
+.setting-row .name{font:400 14px/1.3 var(--font-display);letter-spacing:.06em;text-transform:uppercase}
+.settings-panel .hint{margin-top:var(--space-2)}
+/* switch: square-cornered per the design system (no pills) */
+.switch{appearance:none;position:relative;flex:none;width:40px;height:22px;padding:0;border:1px solid var(--border-control);border-radius:var(--radius-1);
+        background:var(--bg-2);cursor:pointer;transition:background-color 150ms var(--ease),border-color 150ms var(--ease)}
+.switch::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:var(--radius-1);background:var(--fg-2);
+               transition:transform 150ms var(--ease),background-color 150ms var(--ease)}
+.switch[aria-checked=true]{background:var(--nb-red);border-color:var(--nb-red)}
+.switch[aria-checked=true]::after{transform:translateX(18px);background:var(--nb-white)}
 .masthead .logo{height:40px;width:auto;display:block}
 .masthead .rule{width:1px;align-self:stretch;background:var(--nb-gray-70)}
 .overline{font:700 12px/1.3 var(--font-display);letter-spacing:.18em;text-transform:uppercase;color:var(--fg-accent);margin:0 0 var(--space-1)}
@@ -905,7 +919,7 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
 .locked{opacity:.45;pointer-events:none}
 
 @media (max-width:720px){
-  .masthead{padding:var(--space-4);flex-wrap:wrap} .masthead h1{font-size:28px} .theme-toggle .label{display:none}
+  .masthead{padding:var(--space-4);flex-wrap:wrap} .masthead h1{font-size:28px}
   .tabs{padding:0 var(--space-4);gap:var(--space-5);overflow-x:auto} main{padding:var(--space-4)}
 }
 </style></head>
@@ -917,11 +931,19 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
     <h1>Collections</h1>
   </div>
   <span class="spacer"></span>
-  <button type="button" class="theme-toggle" id="themeToggle" aria-pressed="false">
-    <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
-    <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
-    <span class="label">Dark mode</span>
-  </button>
+  <div class="settings" id="settings">
+    <button type="button" class="settings-btn" id="settingsBtn" aria-haspopup="true" aria-expanded="false" aria-controls="settingsPanel" aria-label="Settings" title="Settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+    </button>
+    <div class="settings-panel" id="settingsPanel" role="dialog" aria-label="Settings" hidden>
+      <h2>Settings</h2>
+      <label class="setting-row" for="themeSwitch">
+        <span class="name">Dark mode</span>
+        <button type="button" class="switch" id="themeSwitch" role="switch" aria-checked="false"></button>
+      </label>
+      <span class="hint">Saved in this browser.</span>
+    </div>
+  </div>
 </header>
 <nav class="tabs" role="tablist" id="tabs"></nav>
 <main id="panels"></main>
@@ -1979,19 +2001,27 @@ tr[data-state=done] td{background:var(--ok-tint)} tr[data-state=done] td:first-c
   });
   showTab(B.tab);
 
-  // ---------- dark mode toggle ----------
-  // A click saves the choice for this browser. Until the viewer chooses, the page follows the system setting.
-  var THEME_KEY = 'nts-collections-theme', themeBtn = $('themeToggle');
+  // ---------- settings menu ----------
+  var settingsBtn = $('settingsBtn'), settingsPanel = $('settingsPanel');
+  function setMenu(open, refocus){
+    settingsPanel.hidden = !open;
+    settingsBtn.setAttribute('aria-expanded', String(open));
+    if(open) $('themeSwitch').focus(); else if(refocus) settingsBtn.focus();
+  }
+  settingsBtn.onclick = function(){ setMenu(settingsPanel.hidden); };
+  document.addEventListener('click', function(e){ if(!settingsPanel.hidden && !$('settings').contains(e.target)) setMenu(false); });
+  document.addEventListener('keydown', function(e){ if(e.key==='Escape' && !settingsPanel.hidden) setMenu(false, true); });
+
+  // ---------- light / dark ----------
+  // Flipping the switch saves the choice for this browser. Until the viewer chooses, the page follows the system setting.
+  var THEME_KEY = 'nts-collections-theme', themeSwitch = $('themeSwitch');
   function savedTheme(){ try { var t = localStorage.getItem(THEME_KEY); return (t==='light' || t==='dark') ? t : null; } catch(e) { return null; } }
   function applyTheme(t){
     document.documentElement.setAttribute('data-theme', t);
-    themeBtn.setAttribute('aria-pressed', String(t==='dark'));
-    themeBtn.querySelector('.label').textContent = t==='dark' ? 'Light mode' : 'Dark mode';
-    themeBtn.title = t==='dark' ? 'Switch to light mode' : 'Switch to dark mode';
-    themeBtn.setAttribute('aria-label', themeBtn.title);
+    themeSwitch.setAttribute('aria-checked', String(t==='dark'));
   }
   applyTheme(document.documentElement.getAttribute('data-theme')==='dark' ? 'dark' : 'light');
-  themeBtn.onclick = function(){
+  themeSwitch.onclick = function(){                       // clicking the "Dark mode" label clicks the switch too
     var t = document.documentElement.getAttribute('data-theme')==='dark' ? 'light' : 'dark';
     try { localStorage.setItem(THEME_KEY, t); } catch(e) {}
     applyTheme(t);

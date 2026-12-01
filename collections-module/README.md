@@ -34,4 +34,4 @@ To load the real brand files, put these File Cabinet URLs in `CFG`:
 
 If these are left blank, the page uses Arial Narrow / Arial and shows no logo.
 
-**Dark mode.** A button in the header switches between light and dark. The choice is saved in that browser. Until someone picks one, the page follows the computer's light/dark setting. The dark colors come from the design system's dark theme, with the red/blue/green row colors lightened so they stay readable.
+**Dark mode.** The gear icon in the top right opens Settings, which has a Dark mode switch. The choice is saved in that browser. Until someone picks one, the page follows the computer's light/dark setting. The dark colors come from the design system's dark theme, with the red/blue/green row colors lightened so they stay readable.
