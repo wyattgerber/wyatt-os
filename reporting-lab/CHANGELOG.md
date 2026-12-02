@@ -16,7 +16,7 @@ Branch `claude/reporting-lab`. Files are in `SuiteScripts/Reporting/`. Nothing w
 | Schedules | Recipients hidden from users who can't change the schedule. The page, the Suitelet and the engine changed. |
 | Dashboard | New `nts_is_cpm_portlet.js`, plus a dashboard mode on the page (`?dash=1`). The engine was regenerated. |
 
-Run the tests with Node 18 or later. They use mocked `N/*` modules and nothing in `tests/` goes to NetSuite. All 57 pass.
+Run the tests with Node 18 or later. They use mocked `N/*` modules and nothing in `tests/` goes to NetSuite. All 60 pass.
 
 ```
 node --test reporting-lab/tests/*.test.js
@@ -144,6 +144,20 @@ Other ids for reference:
 - **Not included:**
   - Scheduled KPI emails and the dashboard portlet always show CPM, because neither saves the switch.
   - Build marker 2026-12-02. The engine was regenerated.
+
+## KPI report: $ / CPM / % of Rev selector (2026-12-02, second change)
+
+Replaces the "Show % of Revenue" switch from earlier the same day.
+
+- **The control.** A three-way selector labelled **Show**, with **$**, **CPM** and **% of Rev**, sits to the left of Use Old OR. It shows only on the KPI report, and **CPM** is picked when the page opens.
+- **The figures:**
+  - Every dollar line shows the picked figure right in the table. The top-left heading says which one.
+  - Balances, ratios, Miles, Trucks In Service and Working Days always show their own figures.
+- **No extra expand.** The + button on each period row and the extra Expand step are gone. Years, quarters and months still open and close as before.
+- **Excel and PDF** show the same figures as the screen. The Excel heading cell, and a "Showing …" line under the PDF title, say which figure it is.
+- **Schedules** save the choice (`view.kpiShow` in the schedule; the Suitelet's `cleanSchedule` keeps `amt`, `cpm` or `pct`). Schedules saved before this send $, as they always did.
+- **The dashboard portlet** hides the selector, so a KPI report there shows CPM.
+- Build marker 2026-12-02b. The engine was regenerated.
 
 ## Not verifiable from the repo
 

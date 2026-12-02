@@ -1590,6 +1590,7 @@ define(['N/query', 'N/search', 'N/file', 'N/render', 'N/url', 'N/runtime', 'N/lo
             lastSent: /^\d{4}-\d{2}-\d{2}$/.test(String(S.lastSent || '')) ? S.lastSent : '',
             view: { preset: str(V.preset, 60), layoutId: Number.isInteger(Number(V.layoutId)) ? Number(V.layoutId) : null, mode: V.mode === 'analyze' ? 'analyze' : 'view',
                     showAll: !!V.showAll, oldOR: !!V.oldOR, page: int(V.page, 0, 39, 0), filters,
+                    kpiShow: ['amt', 'cpm', 'pct'].indexOf(V.kpiShow) >= 0 ? V.kpiShow : undefined,      // KPI report: $, CPM or % of revenue
                     graph: !!V.graph, gsel: (Array.isArray(V.gsel) ? V.gsel : []).slice(0, 8).map(k => str(k, 160)),
                     gtype: V.gtype === 'bar' ? 'bar' : 'line', gmetric: V.gmetric === 'cpm' ? 'cpm' : 'amt' }
         };

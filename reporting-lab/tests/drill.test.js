@@ -20,61 +20,67 @@ test('EXT_URL: each kind opens the right outside page', () => {
     assert.equal(EXT_URL('integrity', 'a b&c'), 'https://integrity.nussbaum.com/move/a%20b%26c', 'the id is URL-encoded');
 });
 
-// ---- tMetric: one figure under each open KPI period row, CPM by default or % of Revenue when switched ----
-function makeTMetric(xcols, kpiPct) {
+// ---- tCell: what each KPI cell shows, picked with $ / CPM / % of Rev ----
+function makeTCell(xcols, kpiShow, tx = true) {
     const src = [
         PAGE.match(/  const usd = n => .*\n/)[0], PAGE.match(/  const cpm = n => .*\n/)[0], PAGE.match(/  const pct = n => .*\n/)[0],
         'const tXLabels = () => xcols ? xcols.map(String) : [];',
-        PAGE.match(/  const tPctCol = \(\) => .*\n/)[0], PAGE.match(/  const tMetricName = \(\) => .*\n/)[0],
-        sliceDecl(PAGE, 'function tMetric('), '({tMetric, tMetricName});'
+        'function cellText(kind, r, v){ return [v===null||v===undefined||isNaN(v) ? "—" : "own:"+v, "", v<0]; }',
+        PAGE.match(/  const tPctCol = \(\) => .*\n/)[0], PAGE.match(/  const tShow = \(\) => .*\n/)[0], PAGE.match(/  const tShowName = \(\) => .*\n/)[0],
+        sliceDecl(PAGE, 'function tCell('), '({tCell, tShowName});'
     ].join('\n');
-    return vm.runInNewContext(src, { xcols, state: { kpiPct: !!kpiPct } });
+    return vm.runInNewContext(src, { xcols, isTx: () => tx, state: { kpiShow } });
 }
-const MS = [
-    { kind: 'det', vals: [1000, 2000], cpms: [1.2346, -0.5], xs: [[0.25, 0.5], [50, 100]], xf: ['pct', 'usd'] },
-    { kind: 'calc', vals: [5, 6], cpms: [0.1, 0.2], xs: [[null, NaN], [null, null]], xf: ['pct', 'usd'] },
-    { kind: 'tot', vals: [null, 2000], cpms: [1, 2], xs: [], xf: [] }
-];
+const TOT = { kind: 'tot', vals: [1000, -200, null], cpms: [1.2346, -0.5, null], xs: [[0.25, -0.1, null]], xf: ['pct'] };
+const MILES = { kind: 'miles', vals: [5000], cpms: [null] }, RATIO = { kind: 'ratio2', vals: [0.93], cpms: [null] };
 
-test('tMetric default: CPM only, on detail and total rows, blank when the amount is missing', () => {
-    const { tMetric, tMetricName } = makeTMetric(['% of Revenue']);
-    const out = deqRows(tMetric(MS, {}, 0));
-    deq(out.map(r => r[0]), ['CPM']);
-    deq(out[0][1], [{ t: '$1.235', n: 1.2346, s: 'cpm' }, { t: '', n: null, s: 'cpm' }, { t: '', n: null, s: 'cpm' }]);
-    deq(deqRows(tMetric(MS, {}, 1))[0][1][0], { t: '($0.500)', n: -0.5, s: 'cpm' }, 'negative CPM in brackets');
-    assert.equal(tMetricName(), 'CPM');
+test('KPI $: dollar lines show their amounts (the line\'s own figure)', () => {
+    const { tCell, tShowName } = makeTCell(['% of Revenue'], 'amt');
+    deq(tCell(TOT, {}, 0), { t: 'own:1000', n: null, s: null, neg: false, own: true });
+    assert.equal(tShowName(), '$');
 });
 
-test('tMetric switched: % of Revenue only, no CPM', () => {
-    const { tMetric, tMetricName } = makeTMetric(['% of Revenue'], true);
-    const out = deqRows(tMetric(MS, {}, 0));
-    deq(out.map(r => r[0]), ['% of Revenue']);
-    deq(out[0][1][0], { t: '25.0%', n: 0.25, s: 'pct' });
-    deq(out[0][1][1], { t: '', n: null, s: 'amt' }, 'missing value is blank');
-    assert.equal(tMetricName(), '% of Revenue');
+test('KPI CPM (the default): dollar lines show cost per mile; blank when the amount or CPM is missing', () => {
+    const { tCell, tShowName } = makeTCell(['% of Revenue'], 'cpm');
+    deq(tCell(TOT, {}, 0), { t: '$1.235', n: 1.2346, s: 'cpm', neg: false, own: false });
+    deq(tCell(TOT, {}, 1), { t: '($0.500)', n: -0.5, s: 'cpm', neg: true, own: false });
+    deq(tCell(TOT, {}, 2), { t: '—', n: null, s: 'cpm', neg: false, own: false });
+    assert.equal(tShowName(), 'CPM');
 });
 
-test('tMetric: a saved copy that still has Per Working Day never shows it, either way', () => {
-    for (const on of [false, true]) {
-        const out = deqRows(makeTMetric(['% of Revenue', 'Per Working Day'], on).tMetric(MS, {}, 0));
-        assert.equal(out.length, 1);
-        assert.notEqual(out[0][0], 'Per Working Day');
+test('KPI % of Rev: dollar lines show their share of revenue', () => {
+    const { tCell, tShowName } = makeTCell(['% of Revenue'], 'pct');
+    deq(tCell(TOT, {}, 0), { t: '25.0%', n: 0.25, s: 'pct', neg: false, own: false });
+    deq(tCell(TOT, {}, 2), { t: '—', n: null, s: 'pct', neg: false, own: false });
+    assert.equal(tShowName(), '% of Revenue');
+});
+
+test('KPI: miles, ratios, balances and counts show their own figure whatever is picked', () => {
+    for (const mode of ['amt', 'cpm', 'pct']) {
+        const { tCell } = makeTCell(['% of Revenue'], mode);
+        assert.equal(tCell(MILES, {}, 0).t, 'own:5000', mode);
+        assert.equal(tCell(RATIO, {}, 0).t, 'own:0.93', mode);
     }
 });
 
-test('tMetric switched on a layout with no % of Revenue column falls back to CPM', () => {
-    const { tMetric, tMetricName } = makeTMetric(null, true);
-    deq(deqRows(tMetric([{ kind: 'ldet', vals: [1], cpms: [2] }], {}, 0)).map(r => r[0]), ['CPM']);
-    assert.equal(tMetricName(), 'CPM');
+test('KPI: a layout with no % of Revenue column shows $ when % of Rev is picked; other reports always show their own figures', () => {
+    assert.equal(makeTCell(null, 'pct').tShowName(), '$');
+    assert.equal(makeTCell(['Per Working Day'], 'pct').tCell(TOT, {}, 0).t, 'own:1000', 'Per Working Day is never used');
+    assert.equal(makeTCell(['% of Revenue'], 'cpm', false).tCell(TOT, {}, 0).t, 'own:1000');
 });
 
-test('KPI report: Per Working Day is gone, the switch sits beside Use Old OR and shows only on the KPI report', () => {
-    assert.match(PAGE, /nest:'all', xcols:\['% of Revenue'\], fullMonths:true, T:true, tx:true\}/);
-    assert.doesNotMatch(PAGE, /perDay|xcols:\['% of Revenue','Per Working Day'\]/);
-    assert.match(PAGE, /<span>Use Old OR<\/span><\/label>\s*<label class="sw sw-inline kpi-only"[^>]*><input type="checkbox" id="kpiPct">/);
+test('KPI report: $ / CPM / % of Rev sits left of Use Old OR, KPI only, CPM pressed; no + rows or extra expand step', () => {
+    assert.match(PAGE, /<div class="kpishow kpi-only"[^>]*>.*data-kshow="amt" aria-pressed="false"[^>]*>\$<\/button>.*data-kshow="cpm" aria-pressed="true"[^>]*>CPM<\/button>.*data-kshow="pct" aria-pressed="false"[^>]*>% of Rev<\/button><\/div><\/div>\s*<label class="sw sw-inline or-only"/);
+    assert.match(PAGE, /oldOR: false, kpiShow: 'cpm',/);
     assert.match(PAGE, /body:not\(\.kpi\) \.kpi-only\{display:none !important\}/);
-    assert.match(PAGE, /document\.body\.classList\.toggle\('bs', isBS\(\)\);\n    document\.body\.classList\.toggle\('kpi', isTx\(\)\);/);
-    assert.match(PAGE, /oldOR: false, kpiPct: false,/);
+    assert.doesNotMatch(PAGE, /data-mtog|tOpenRow|tMetric|perDay|Per Working Day'\]/);
+    assert.match(PAGE, /const nMax = \(\) => 2;/);
+    assert.match(PAGE, /nest:'all', xcols:\['% of Revenue'\], fullMonths:true, T:true, tx:true\}/);
+});
+
+test('KPI choice travels with a schedule; schedules saved before it send $', () => {
+    assert.match(PAGE, /filters, oldOR:!!state\.oldOR, kpiShow:state\.kpiShow\};/);
+    assert.match(PAGE, /state\.kpiShow=\['amt','cpm','pct'\]\.indexOf\(V\.kpiShow\)>=0 \? V\.kpiShow : 'amt';/);
 });
 function deqRows(x) { return JSON.parse(JSON.stringify(x)); }
 

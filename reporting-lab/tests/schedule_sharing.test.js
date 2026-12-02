@@ -116,3 +116,13 @@ test('recipients are hidden from anyone who cannot change the schedule; they see
     assert.equal(row(h, OTHER, priv).def.sched.emailCount !== undefined && row(h, OWNER, priv).def.sched.emailCount, undefined);
     assert.ok(JSON.parse(h.DB[0].def).sched.emails.length === 2, 'the stored record is untouched');
 });
+
+test('a schedule keeps the KPI choice ($, CPM or % of Rev) and drops anything else', () => {
+    const h = suitelet();
+    save(h, OWNER, {}, sched({ view: { kpiShow: 'pct' } }), false);
+    save(h, OWNER, { name: 'Schedule · b · z' }, sched({ view: { kpiShow: 'bogus' } }), false);
+    save(h, OWNER, { name: 'Schedule · c · w' }, sched({ view: {} }), false);
+    assert.equal(JSON.parse(h.DB[0].def).sched.view.kpiShow, 'pct');
+    assert.equal('kpiShow' in JSON.parse(h.DB[1].def).sched.view, false);
+    assert.equal('kpiShow' in JSON.parse(h.DB[2].def).sched.view, false);
+});

@@ -330,7 +330,7 @@ var __api=(function(){
   let META = null, DATA = null, BSDATA = null;
   const state = {
     subs: new Set(), cols: [], preset: 'monthend', kind: 'is', asOf: null, basedOn: '', levels: {view:1, analyze:1}, layoutId: null, page: 0, qOpen: false, qOpenYr: {}, nLevel: 1,
-    mode: 'view', sens: 'normal', oldOR: false, kpiPct: false,      // kpiPct: the KPI report shows % of Revenue under each period instead of CPM
+    mode: 'view', sens: 'normal', oldOR: false, kpiShow: 'cpm',      // kpiShow: what the KPI report's dollar lines show: 'amt' ($), 'cpm' or 'pct' (% of revenue)
     // dimension filters: Set of selected ids; 0 means untagged / no value
     pcs: null, deps: null, locs: null, mods: null, svcs: null
   };
@@ -353,13 +353,13 @@ var __api=(function(){
   // true = every section open · null = every section closed · false = follow each section's own arrow (Analyze)
   const expandAllNow = () => state.mode==='view' ? (level()>=1 ? true : null) : false;
   const isOpenSection = (expandAll, g) => expandAll===true || (expandAll!==null && !!open[g]);
-  const nMax = () => (isLayout() && curLayout() && curLayout().tx) ? 3 : 2;       // KPI: one more step opens CPM (or % of Revenue) under every period
+  const nMax = () => 2;                                                     // years, quarters, months (the KPI report has no extra step)
   function syncStepper(){
     if(isPivot()){ $('stepIn').disabled=true; $('stepOut').disabled=true; $('stepper').title='A pivot shows what you dragged in'; return; }
     if(lNest() && curLayout().nest==='all'){
       const R=visibleCols(), anyKids=R.some(r=>r.hasKids);
       $('stepIn').disabled = !anyKids || state.nLevel>=nMax(); $('stepOut').disabled = !anyKids || state.nLevel<=0;
-      $('stepper').title = ['Showing years only','Showing quarters under each year','Showing the months too','Showing the months, with '+tMetricName()+' under every row'][state.nLevel];
+      $('stepper').title = ['Showing years only','Showing quarters under each year','Showing the months too'][state.nLevel];
       return;
     }
     if(lNest()){
@@ -2730,22 +2730,18 @@ var __api=(function(){
   const isT = () => isLayout() && !!(curLayout() && curLayout().T);
   // KPI: each period row shows the amounts only; opening a row (its + button, or Expand for all) adds CPM, or % of Revenue when switched
   const isTx = () => isT() && !!(curLayout() && curLayout().tx);
-  const tOpenRow = r => { const o=state.tOpen||{}; return isTx() && (r.spec.uid in o ? !!o[r.spec.uid] : state.nLevel>=3); };
   const tXLabels = () => (isTx() && Array.isArray(curLayout().xcols)) ? curLayout().xcols.map(String) : [];
-  // the figures under an open period row: [label, cells] where each cell has text and the raw number for Excel
-  // One figure under an open period row: CPM (the default), or % of Revenue when the KPI switch is on. A copy of the KPI report saved
-  // before Per Working Day was dropped may still carry that column; it is never shown.
+  // KPI: what the dollar lines show, picked with $ / CPM / % of Rev beside Use Old OR. Lines with neither a CPM nor a % of revenue
+  // (balances, ratios, miles, counts) always show their own figure. A copy of the KPI report saved with Per Working Day never shows it.
   const tPctCol = () => tXLabels().findIndex(l=>/^%\s*of\s*revenue$/i.test(l.trim()));
-  const tMetricName = () => (state.kpiPct && tPctCol()>=0) ? '% of Revenue' : 'CPM';
-  function tMetric(ms, r, i){
-    const XL=tXLabels(), k=tPctCol();
-    if(state.kpiPct && k>=0) return [[XL[k], ms.map(m=>{ const col=m.xs && m.xs[k], v=col ? col[i] : null, f=m.xf && m.xf[k];
-        if(v===null||v===undefined||isNaN(v)) return {t:'', n:null, s:'amt'};
-        return {t: f==='usd' ? '$'+usd(v) : f==='num' ? Math.round(v).toLocaleString('en-US') : pct(v), n:v, s: f==='pct' ? 'pct' : 'amt'}; })]];
-    return [['CPM', ms.map(m=>{ const c=m.cpms ? m.cpms[i] : null, v=m.vals[i];
-        if(m.kind!=='det' && m.kind!=='tot' && m.kind!=='ldet') return {t:'', n:null, s:'cpm'};
-        const t=(c===null||c===undefined||isNaN(c)||v===null||v===undefined||isNaN(v)) ? '' : cpm(c);
-        return {t, n:t===''?null:c, s:'cpm'}; })]];
+  const tShow = () => !isTx() ? 'amt' : state.kpiShow==='pct' ? (tPctCol()>=0 ? 'pct' : 'amt') : state.kpiShow==='amt' ? 'amt' : 'cpm';
+  const tShowName = () => ({amt:'$', cpm:'CPM', pct:'% of Revenue'})[tShow()];
+  // one cell: its text, and for Excel the number and style (n null: Excel uses the line's own figure)
+  function tCell(m, r, i){
+    const mode=tShow(), dollar=m.kind==='det' || m.kind==='tot' || m.kind==='ldet', v=m.vals[i], bad=x=>x===null || x===undefined || isNaN(x);
+    if(dollar && mode==='cpm'){ const c=m.cpms ? m.cpms[i] : null; return (bad(c) || bad(v)) ? {t:'—', n:null, s:'cpm', neg:false, own:false} : {t:cpm(c), n:c, s:'cpm', neg:c<0, own:false}; }
+    if(dollar && mode==='pct'){ const col=m.xs && m.xs[tPctCol()], x=col ? col[i] : null; return bad(x) ? {t:'—', n:null, s:'pct', neg:false, own:false} : {t:pct(x), n:x, s:'pct', neg:x<0, own:false}; }
+    const [t,,neg]=cellText(m.kind, r, v, m.cpms[i]); return {t, n:null, s:null, neg, own:true};
   }
   function tpose(rows, K){
     const ms=rows.filter(r=>['det','ldet','tot','calc','rate','ratio','ratio2','num2','miles'].includes(r.kind) && r.vals);
@@ -2753,13 +2749,11 @@ var __api=(function(){
   }
   function renderTransposed(rows, K){
     const {ms,cols}=tpose(rows,K);
-    $('stmtHead').innerHTML='<tr class="hrow"><th></th>'+ms.map(m=>'<th class="grp tcol">'+esc(m.label)+'</th>').join('')+'</tr>';
+    $('stmtHead').innerHTML='<tr class="hrow"><th>'+(isTx() ? esc(tShowName()) : '')+'</th>'+ms.map(m=>'<th class="grp tcol">'+esc(m.label)+'</th>').join('')+'</tr>';
     $('stmtBody').innerHTML=cols.map(({r,i})=>'<tr class="det trow'+(isCompare(r.kind)?' ccol':'')+(r.nestOf?' nrow':'')+'"><td>'
       + (r.hasKids ? '<button type="button" class="qtog" data-qtog="'+r.spec.uid+'" aria-expanded="'+r.open+'" aria-label="'+(r.open?'Roll up':'Show')+' '+esc(r.label)+'">'+(r.open?I.chev:I.right)+'</button>' : '')
-      + (isTx() ? '<button type="button" class="qtog mtog" data-mtog="'+r.spec.uid+'" aria-expanded="'+tOpenRow(r)+'" aria-label="'+(tOpenRow(r)?'Hide':'Show')+' '+tMetricName()+' for '+esc(r.label)+'">'+(tOpenRow(r)?'\u2212':'+')+'</button>' : '')
       + esc(r.label)+'</td>'
-      + ms.map(m=>{ const [a,,neg]=cellText(m.kind, r, m.vals[i], m.cpms[i]); return '<td class="grp'+(neg?' neg':'')+'">'+a+'</td>'; }).join('')+'</tr>'
-      + (tOpenRow(r) ? tMetric(ms,r,i).map(([lab,cells])=>'<tr class="det trow mrow'+(r.nestOf?' nrow':'')+'"><td>'+esc(lab)+'</td>'+cells.map(c=>'<td class="grp dim">'+c.t+'</td>').join('')+'</tr>').join('') : '')).join('');
+      + ms.map(m=>{ const c=tCell(m, r, i); return '<td class="grp'+(c.neg?' neg':'')+'">'+c.t+'</td>'; }).join('')+'</tr>').join('');
   }
   function layoutPageName(i){ const L=curLayout(), p=L && L.pages && L.pages[i]; return p ? p.n : 'All locations'; }
 
@@ -3341,9 +3335,10 @@ var __api=(function(){
       const fs0=filterSummary(); sh.push([{v:fs0?('Filters — '+fs0):'No dimension filters applied',s:'muted'}]);
       sh.push([{v:'Generated '+new Date().toLocaleString(),s:'muted'}]); sh.push([]);
       const hr0=sh.length;
-      sh.push([{v:'',s:'bold'}].concat(ms.map(m=>({v:m.label,s:'head'}))));
+      sh.push([{v:isTx() ? tShowName() : '',s:'bold'}].concat(ms.map(m=>({v:m.label,s:'head'}))));
       cols.forEach(({r,i})=>{ const line=[{v:'    '.repeat(r.nestDepth||0)+r.label,s:'bold'}];
-        ms.forEach(m=>{ const v=m.vals[i];
+        ms.forEach(m=>{ const v=m.vals[i], tc=tCell(m, r, i);
+          if(!tc.own){ line.push(tc.n===null ? null : {v: tc.s==='cpm' ? Math.round(tc.n*1000)/1000 : tc.n, s:tc.s}); return; }      // KPI: CPM or % of revenue
           if(v===null || v===undefined || isNaN(v)) line.push(null);
           else if(m.kind==='ratio2') line.push({v, s:'pct2'});
           else if(m.kind==='num2') line.push({v, s:'num2'});
@@ -3351,8 +3346,7 @@ var __api=(function(){
           else if(m.kind==='miles') line.push({v:Math.round(v), s:'amt'});
           else if(m.kind==='rate') line.push({v:Math.round(v*1000)/1000, s:'cpm'});
           else line.push({v:Math.round(v*100)/100, s:'amt'}); });
-        sh.push(line);
-        if(tOpenRow(r)) tMetric(ms,r,i).forEach(([lab,cells])=>sh.push([{v:'    '.repeat((r.nestDepth||0)+1)+lab,s:'muted'}].concat(cells.map(c=>c.n===null ? null : {v: c.s==='cpm' ? Math.round(c.n*1000)/1000 : c.s==='pct' ? c.n : Math.round(c.n*100)/100, s:c.s})))); });
+        sh.push(line); });
       return {name, rows:sh, freeze:{cols:1, rows:hr0+1}, widths:[24].concat(ms.map(()=>20))};
     }
     const sheet=[], merges=[];
@@ -3469,11 +3463,10 @@ var __api=(function(){
       const {ms,cols}=tpose(rows,K), PER=perPdfPage(ms.length, portraitPdf()?4:5), groups=[];
       for(let s0=0;s0<ms.length;s0+=PER) groups.push(ms.slice(s0,s0+PER));
       return { title, chunks: groups.map((mm,ci)=>({
-        part: groups.length>1 ? ('Part '+(ci+1)+' of '+groups.length) : '',
+        part: [isTx() ? 'Showing '+tShowName() : '', groups.length>1 ? ('Part '+(ci+1)+' of '+groups.length) : ''].filter(Boolean).join(' · '),
         cols: mm.map(m=>m.label), heads: mm.map(m=>({label:m.label, a:'', m:''})),
         rows: cols.flatMap(({r,i})=>[{ kind:'det', label:'    '.repeat(r.nestDepth||0)+r.label, pad:'3',
-          cells: mm.map(m=>{ const [a,,neg]=cellText(m.kind, r, m.vals[i], m.cpms[i]); return {a, m:'', neg}; }) }]
-          .concat(tOpenRow(r) ? tMetric(mm,r,i).map(([lab,cells])=>({ kind:'det', label:'    '.repeat((r.nestDepth||0)+1)+lab, pad:'3', cells: cells.map(c=>({a:c.t, m:'', neg:false})) })) : []))
+          cells: mm.map(m=>{ const c=tCell(m, r, i); return {a:c.t, m:'', neg:c.neg}; }) }])
       })) };
     }
     const XCS=xcolLabels();
@@ -3689,8 +3682,10 @@ var __api=(function(){
   $('stepIn').addEventListener('click',()=>stepLevel(1));
   try{ state.showAll = !DASH && localStorage.getItem('nts_is_showall')==='1'; }catch(e){}
   $('oldOR').checked=!!state.oldOR;
-  $('kpiPct').checked=!!state.kpiPct;
-  $('kpiPct').addEventListener('change',e=>{ state.kpiPct=e.target.checked; if(DATA && DATA.periods.length) renderAll(); });
+  function syncKpiShow(){ $('kpiShow').querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed', String(b.dataset.kshow===state.kpiShow))); }
+  syncKpiShow();
+  $('kpiShow').addEventListener('click',e=>{ const b=e.target.closest('[data-kshow]'); if(!b || b.dataset.kshow===state.kpiShow) return;
+    state.kpiShow=b.dataset.kshow; syncKpiShow(); if(DATA && DATA.periods.length) renderAll(); });
   $('oldOR').addEventListener('change',e=>{ state.oldOR=e.target.checked;
     if(isBS()){ if(BSDATA) renderAll(); } else if(DATA && DATA.periods.length) renderAll(); });
   $('showAll').checked=!!state.showAll;
@@ -4083,9 +4078,6 @@ var __api=(function(){
     const uid=+b.dataset.qtog, R=visibleCols(), r=R.find(x=>x.spec.uid===uid); const open = r ? r.open : false;
     state.qOpenYr[uid]=!open; renderAll(); };
   $('stmtHead').addEventListener('click',toggleNest);
-  $('stmtBody').addEventListener('click',e=>{ const b=e.target.closest('[data-mtog]'); if(!b) return;
-    const u=+b.dataset.mtog, R0=visibleCols(), r=R0.find(x=>x.spec.uid===u); if(!r) return;
-    state.tOpen=state.tOpen||{}; state.tOpen[u]=!tOpenRow(r); renderAll(); });
   $('stmtBody').addEventListener('click',toggleNest);
 
   // ---------- comments on a variance ----------
@@ -4215,7 +4207,7 @@ var __api=(function(){
   const schHour = h => (h%12===0?12:h%12)+(h<12?' AM':' PM');
   function schView(){
     const filters={}; FILTERS.forEach(f=>{ if(f==='sep') return; const sel=state[f.key]; if(sel && sel.size!==allIds(f).length) filters[f.key]=[...sel]; });
-    return {preset:state.preset, mode:state.mode, showAll:!!state.showAll, page:state.page||0, filters, oldOR:!!state.oldOR};
+    return {preset:state.preset, mode:state.mode, showAll:!!state.showAll, page:state.page||0, filters, oldOR:!!state.oldOR, kpiShow:state.kpiShow};
   }
   const schTime = S => { const m=/^(\d{1,2}):(\d{2})$/.exec(String(S.time||'')); const h=m?+m[1]:S.hour, mi=m?m[2]:'00'; return (h%12===0?12:h%12)+':'+mi+(h<12?' AM':' PM'); };
   const schWhen = S => (S.freq==='daily' ? 'Every day' : S.freq==='weekly' ? 'Every '+SCH_DOW[S.dow] : 'Monthly on the '+(S.dom==='last'?'last day':S.dom+(['th','st','nd','rd'][(S.dom%10<4 && (S.dom<11||S.dom>13)) ? S.dom%10 : 0]))) + ' at '+schTime(S) + ' · '+({pdf:'PDF attached',xlsx:'Excel attached',both:'PDF and Excel attached',link:'link only'}[S.attach||'link'])+(S.view && S.view.graph ? ' · graph by link' : '');
@@ -4346,6 +4338,7 @@ var __api=(function(){
     }
     state.showAll=!!V.showAll; $('showAll').checked=state.showAll;
     state.oldOR=!!V.oldOR; $('oldOR').checked=state.oldOR;
+    state.kpiShow=['amt','cpm','pct'].indexOf(V.kpiShow)>=0 ? V.kpiShow : 'amt'; syncKpiShow();      // a schedule saved before the KPI choice existed sent $
     renderFilters();
     if(V.mode && V.mode!==state.mode) setMode(V.mode, true);
     if(V.graph){                                                      // scheduled with the graph: Analyze, Show graph on, the same accounts and chart
