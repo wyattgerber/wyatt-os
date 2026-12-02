@@ -1,10 +1,8 @@
-// Runs the real Suitelet (jeb_sl.js -> jeb_lookup / jeb_post / jeb_core) in Node with stand-ins for NetSuite's
+// Runs the real Suitelet (jeb_sl.js: core, lookup, jebPost) in Node with stand-ins for NetSuite's
 // N/ modules. SuiteQL is answered from fixtures.js in the shapes NetSuite returns ('T'/'F' flags, string ids).
 // Used by test/suitelet.test.js and preview/run.js. Records what would have been written to NetSuite.
-const fs = require('fs');
-const path = require('path');
 const nodeCrypto = require('crypto');
-const { load, DIR } = require('./amd');
+const { loadSuitelet } = require('./amd');
 const fx = require('./fixtures');
 
 const TF = (b) => (b ? 'T' : 'F');
@@ -40,10 +38,10 @@ function createSuitelet(opts = {}) {
     },
     'N/file': {
       Type: { CSV: 'CSV', PLAINTEXT: 'PLAINTEXT', EXCEL: 'EXCEL' },
+      // Only the optional fonts are ever loaded by path; opts.fonts lists the ones "uploaded".
       load: ({ id }) => {
-        const f = path.join(DIR, id.replace('SuiteScripts/JEBuilder/', ''));
-        if (!fs.existsSync(f)) { const e = new Error('That record does not exist.'); e.name = 'RCRD_DSNT_EXIST'; throw e; }
-        return { url: `/core/media/media.nl?id=${encodeURIComponent(id)}`, getContents: () => fs.readFileSync(f, 'utf8') };
+        if (!(opts.fonts || []).some((f) => id.endsWith(f))) { const e = new Error('That record does not exist.'); e.name = 'RCRD_DSNT_EXIST'; throw e; }
+        return { url: `/core/media/media.nl?id=${encodeURIComponent(id)}` };
       },
       create: (spec) => ({ save: () => { const id = String(500 + state.files.length); state.files.push({ id, ...spec }); return id; } }),
       delete: ({ id }) => state.deleted.push(String(id)),
@@ -77,11 +75,9 @@ function createSuitelet(opts = {}) {
     'N/url': { resolveRecord: ({ recordId }) => `/app/accounting/transactions/journal.nl?id=${recordId}` },
     'N/format': { Type: { DATETIMETZ: 'datetimetz' }, format: () => '11/30/2026 4:05 pm CST' },
   };
-  const cache = {};
-  const config = { ...load('jeb_config', stubs, {}) };
+  const { suitelet: sl, lib } = loadSuitelet(stubs);
+  const config = lib.CONFIG;
   if (opts.folder !== null) config.SOURCE_FOLDER_ID = opts.folder || '42';
-  cache.jeb_config = config;
-  const sl = load('jeb_sl', stubs, cache);
 
   /** GET: returns the HTML the form would show. */
   function get() {
@@ -98,7 +94,7 @@ function createSuitelet(opts = {}) {
     });
     return JSON.parse(out.text);
   }
-  return { get, post, state, config };
+  return { get, post, state, config, lib, module: sl };
 }
 
 module.exports = { createSuitelet };

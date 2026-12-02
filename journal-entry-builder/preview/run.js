@@ -81,7 +81,7 @@ const tsv = (t) => t.map((r) => r.join('\t')).join('\r\n') + '\r\n';
   await paste(tsv(GOOD));
   await idle();
   check((await text('#jeb-s-errors b')) === '0', 'Clean paste: 0 errors');
-  check((await text('#jeb-s-debit b')) === '1,644.56' && (await text('#jeb-s-diff b')) === '0.00', 'Totals 1,644.56 / difference 0.00');
+  check((await text('#jeb-s-debit b')) === '$1,644.56' && (await text('#jeb-s-diff b')) === '$0.00', 'Totals $1,644.56 / difference $0.00');
   check((await text('#jeb-grid tbody')).includes('Dedicated : Caterpillar'), 'Resolved names shown under typed values');
   check(!(await page.locator('#jeb-post').isDisabled()), 'Post button enabled');
   await page.screenshot({ path: path.join(OUT, '3-ready.png'), fullPage: true });
@@ -97,7 +97,7 @@ const tsv = (t) => t.map((r) => r.join('\t')).join('\r\n') + '\r\n';
   await page.click('#jeb-post');
   await page.waitForSelector('#jeb-panel:not([hidden])');
   const banner = await text('#jeb-panel');
-  check(/Journal JE9001 is in NetSuite for 1,644\.56/.test(banner), `Posted panel: "${banner.replace(/\s+/g, ' ').trim()}"`);
+  check(/Journal JE9001 is in NetSuite for \$1,644\.56/.test(banner), `Posted panel: "${banner.replace(/\s+/g, ' ').trim()}"`);
   check((await page.getAttribute('#jeb-panel-link', 'href')).includes('id=9001'), 'Panel links to the new journal');
   check(sl.state.records.length === 1 && sl.state.attached.length === 1, 'One JE saved, source file attached');
   check(await page.locator('#jeb-post').isDisabled(), 'Post button disabled after posting');
@@ -119,11 +119,31 @@ const tsv = (t) => t.map((r) => r.join('\t')).join('\r\n') + '\r\n';
   check(await page.locator('#jeb-post').isDisabled(), 'Duplicate: post disabled');
   await page.screenshot({ path: path.join(OUT, '6-duplicate.png'), fullPage: true });
 
-  // 6) phone width: no sideways page scroll outside the grid
+  // 6) settings: dark mode, remembered across a reload, Escape closes the menu
+  check(await page.getAttribute('#jeb', 'data-theme') === 'light', 'Starts in light mode');
+  await page.click('#jeb-settings-btn');
+  check(await page.locator('#jeb-settings').isVisible(), 'Settings icon opens the menu');
+  await page.screenshot({ path: path.join(OUT, '7-settings.png'), clip: { x: 760, y: 40, width: 520, height: 260 } });
+  await page.check('#jeb input[name="jeb-theme"][value="dark"]');
+  check(await page.getAttribute('#jeb', 'data-theme') === 'dark', 'Choosing Dark switches the page to dark');
+  await page.waitForTimeout(400); // let the 220 ms theme fade finish
+  const bg = await page.evaluate(() => getComputedStyle(document.getElementById('jeb')).backgroundColor);
+  check(bg === 'rgb(0, 0, 8)', `Dark ground is Nussbaum rich black (${bg})`);
+  await page.keyboard.press('Escape');
+  check(!(await page.locator('#jeb-settings').isVisible()), 'Escape closes the menu');
+  await page.screenshot({ path: path.join(OUT, '7-dark.png'), fullPage: true });
+  await page.reload();
+  check(await page.getAttribute('#jeb', 'data-theme') === 'dark', 'Dark mode is remembered after a reload');
+  await page.click('#jeb-settings-btn');
+  await page.check('#jeb input[name="jeb-theme"][value="light"]');
+  await page.mouse.click(5, 300);
+  check(!(await page.locator('#jeb-settings').isVisible()) && await page.getAttribute('#jeb', 'data-theme') === 'light', 'Back to light; clicking outside closes the menu');
+
+  // 7) phone width: no sideways page scroll outside the grid
   await page.setViewportSize({ width: 390, height: 844 });
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   check(overflow <= 0, `Narrow window: page does not scroll sideways (overflow ${overflow}px)`);
-  await page.screenshot({ path: path.join(OUT, '7-narrow.png'), fullPage: true });
+  await page.screenshot({ path: path.join(OUT, '8-narrow.png'), fullPage: true });
 
   check(errors.length === 0, `No page errors${errors.length ? ': ' + errors.join(' | ') : ''}`);
   await browser.close();

@@ -1,20 +1,21 @@
-// Loads a SuiteScript AMD module (define([...], factory)) in Node. Dependencies are supplied by the caller:
-// relative './x' paths resolve to sibling files, N/ modules must be passed in `stubs`.
+// Loads the one-file Suitelet (define([...], factory)) in Node with stand-ins for its N/ modules.
+// The file hands its internals to JEB_TEST, a hook that only exists here (in NetSuite it is undefined).
 const fs = require('fs');
 const path = require('path');
 
-const DIR = path.join(__dirname, '..', 'src', 'FileCabinet', 'SuiteScripts', 'JEBuilder');
+const FILE = path.join(__dirname, '..', 'src', 'FileCabinet', 'SuiteScripts', 'JEBuilder', 'jeb_sl.js');
+const N_MODULES = ['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/log', 'N/query', 'N/record', 'N/search', 'N/url', 'N/format'];
 
-function load(name, stubs = {}, cache = {}) {
-  name = name.replace(/^\.\//, '').replace(/\.js$/, '');
-  if (cache[name]) return cache[name];
-  const code = fs.readFileSync(path.join(DIR, name + '.js'), 'utf8');
+/** Returns { suitelet: { onRequest }, lib: { CONFIG, core, lookup, jebPost, jebParse, jebPage, PAGE_HTML } }. */
+function loadSuitelet(stubs = {}) {
+  const code = fs.readFileSync(FILE, 'utf8');
   let captured;
   const define = (deps, factory) => { captured = { deps, factory }; };
-  new Function('define', `${code}\n//# sourceURL=${name}`)(define); // same realm, so deepStrictEqual works
-  const args = captured.deps.map((d) => (d in stubs ? stubs[d] : d.startsWith('./') ? load(d, stubs, cache) : (() => { throw new Error(`No stub for ${d}`); })()));
-  cache[name] = captured.factory(...args);
-  return cache[name];
+  const hook = {};
+  new Function('define', 'JEB_TEST', `${code}\n//# sourceURL=jeb_sl.js`)(define, hook); // same realm: deepStrictEqual works
+  const args = captured.deps.map((d) => (d in stubs ? stubs[d] : {})); // unstubbed modules: empty objects
+  const suitelet = captured.factory(...args);
+  return { suitelet, lib: hook.lib, deps: captured.deps };
 }
 
-module.exports = { load, DIR };
+module.exports = { loadSuitelet, FILE, N_MODULES };

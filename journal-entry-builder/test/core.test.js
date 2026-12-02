@@ -1,11 +1,12 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
-const { load } = require('./amd');
+const { createSuitelet } = require('./harness');
 const { fixtureResolver } = require('./fixtures');
 
-const core = load('jeb_core');
-const config = { ...load('jeb_config'), SOURCE_FOLDER_ID: '42' };
+const { lib } = createSuitelet();
+const core = lib.core;
+const config = { ...lib.CONFIG, SOURCE_FOLDER_ID: '42' };
 const hash = (t) => crypto.createHash('sha256').update(t, 'utf8').digest('hex');
 
 const HEAD = ['Account', 'Debit', 'Credit', 'Memo', 'Department', 'Profit Center', 'Location', 'Mode', 'Name'];
@@ -25,7 +26,7 @@ const errorsOf = (r) => r.issues.concat(...r.lines.map((l) => l.issues)).filter(
 const lineErrors = (r, row) => r.lines.find((l) => l.row === row).issues.filter((x) => x.level === 'error').map((x) => x.message);
 
 test('parseAmount reads what Excel and CSVs contain, exactly, in cents', () => {
-  const ok = { '1,234.56': 123456, '$1,234.56': 123456, '(1,234.56)': -123456, '-1234.5': -123450, '1234.56-': -123456, '0.1': 10, '.5': 50, '1234': 123400, '12.300': 1230, ' 7 ': 700, '$(5.00)': -500, '-$5': -500 };
+  const ok = { '1,234.56': 123456, '$1,234.56': 123456, '(1,234.56)': -123456, '-1234.5': -123450, '1234.56-': -123456, '0.1': 10, '.5': 50, '1234': 123400, '12.300': 1230, ' 7 ': 700, '$(5.00)': -500, '-$5': -500, 'USD 1,234.56': 123456, '1,234.56 USD': 123456, 'usd(5.00)': -500 };
   for (const [s, c] of Object.entries(ok)) assert.equal(core.parseAmount(s).cents, c, s);
   for (const s of ['', '-', ' ']) assert.equal(core.parseAmount(s).blank, true, JSON.stringify(s));
   for (const s of ['abc', '1.234', '12,34.00', '1e5', '1.2.3', '#REF!', '99999999999999']) assert.ok(core.parseAmount(s).error, s);

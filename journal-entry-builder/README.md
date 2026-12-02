@@ -1,14 +1,14 @@
 # Journal Entry Builder (NetSuite Suitelet)
 
-One screen, one pipeline. Accountants **paste a range from Excel** or **drop a CSV/XLSX**. Every line then shows in a preview grid with its problems next to it. When every check passes, one click posts **one standard journal entry**, all or nothing, with the source file attached.
+One screen, one pipeline, **one file to upload**. Accountants **paste a range from Excel** or **drop a CSV/XLSX**. Every line then shows in a preview grid with its problems next to it. When every check passes, one click posts **one standard journal entry in USD**, all or nothing, with the source file attached.
 
-> **STATUS (2026-12-02): Phase 1 is built and has only been tested locally.** It passes 35 Node tests, including the real Suitelet run end to end with stand-ins for NetSuite's modules, and a browser preview that drives the real page against the real Suitelet code (26 checks). **It has not run in NetSuite yet.** The SuiteQL column names marked *Unverified* below need a first run in the sandbox.
+> **STATUS (2026-12-02): Phase 1 is built and has only been tested locally.** It passes 37 Node tests, including the real Suitelet run end to end with stand-ins for NetSuite's modules, and a browser preview that drives the real page against the real Suitelet code (33 checks). **It has not run in NetSuite yet.** The SuiteQL column names marked *Unverified* below need a first run in the sandbox.
 
 ```
-Browser (inside NetSuite)                     Suitelet (SuiteScript 2.1, runs as the user's own role)
+Browser (inside NetSuite)                     Suitelet jeb_sl.js (SuiteScript 2.1, runs as the user's own role)
   paste TSV / drop CSV / drop XLSX  ->  table  ->  POST {action:'check'|'post', header, table, source}
-  jeb_parse.js (no libraries)                      jeb_core.checkEntry  <- jeb_lookup (SuiteQL, read-only)
-  jeb_page.js renders the result                   jeb_post.postEntry   -> N/file + N/record + attach
+  jebParse (no libraries)                          core.checkEntry  <- lookup (SuiteQL, read-only)
+  jebPage renders the result                       jebPost.postEntry -> N/file + N/record + attach
 ```
 
 ## What it checks before anything is posted
@@ -31,14 +31,24 @@ Browser (inside NetSuite)                     Suitelet (SuiteScript 2.1, runs as
 
 | Path | What |
 | --- | --- |
-| `src/FileCabinet/SuiteScripts/JEBuilder/jeb_sl.js` | Suitelet. GET returns the page in a NetSuite form (INLINEHTML). POST returns JSON. Requires an `X-JEB: 1` header (CSRF guard) |
-| `.../jeb_core.js` | **All rules live here.** Column mapping, amounts, matching by stable key, every check, the record plan, page render. Pure JS with no `N/` modules |
-| `.../jeb_lookup.js` | SuiteQL resolver: one query per kind per request, bound parameters only |
-| `.../jeb_post.js` | Saves the source file, then the JE (`isDynamic: false`, one `save()`), then attaches the file. Deletes the file if the JE save fails |
-| `.../jeb_config.js` | **The only file an admin edits:** source folder, dimension field IDs, required-dimension rules, limits |
-| `.../jeb_page.html`, `jeb_page.js` | The page (scoped CSS, no `innerHTML` with data) |
-| `.../jeb_parse.js` | Paste/CSV/TSV parser plus an XLSX reader (zip + `DecompressionStream`), with no library |
-| `test/` | `node --test`: core rules, parser (incl. a real `.xlsx` in `test/data/`), Suitelet end to end through `harness.js` |
+Everything NetSuite needs is **one file**, `src/FileCabinet/SuiteScripts/JEBuilder/jeb_sl.js`, in sections from top to bottom:
+
+| Section | What |
+| --- | --- |
+| `CONFIG` | **The only part an admin edits:** source folder, font folder, dimension field IDs, required-dimension rules, limits |
+| `core` | **All rules live here.** Column mapping, amounts, matching by stable key, every check, the record plan, page render. Pure JS with no `N/` modules |
+| `lookup` | SuiteQL resolver: one query per kind per request, bound parameters only |
+| `jebPost` | Saves the source file, then the JE (`isDynamic: false`, one `save()`), then attaches the file. Deletes the file if the JE save fails |
+| `jebParse` | **Browser code:** paste/CSV/TSV parser plus an XLSX reader (zip + `DecompressionStream`), with no library |
+| `jebPage` | **Browser code:** the page logic, including the settings menu (light/dark). No `innerHTML` with data |
+| `PAGE_HTML` | The page markup and styles (Nussbaum design system, scoped to `#jeb`) |
+| Suitelet | `onRequest`. GET returns the page in a NetSuite form (INLINEHTML). POST returns JSON and requires an `X-JEB: 1` header (CSRF guard). The script returns only `onRequest` |
+
+`jebParse` and `jebPage` are ordinary functions in the file. The Suitelet writes their source text into the page with `Function.prototype.toString`, so they stay real, testable code rather than strings. They must not use anything outside themselves.
+
+| Dev only | What |
+| --- | --- |
+| `test/` | `node --test`: core rules, parser (incl. a real `.xlsx` in `test/data/`), Suitelet end to end through `harness.js`. `amd.js` loads `jeb_sl.js` and reaches its sections through a `JEB_TEST` hook that only exists in Node |
 | `preview/run.js` | Dev only: real page in Chromium, real Suitelet code behind it, screenshots to `preview/out/` |
 
 ## Run the tests
@@ -53,10 +63,10 @@ npm run preview   # needs Playwright; writes preview/out/*.png and findings.txt
 
 ## Install in the NetSuite sandbox
 
-1. **File Cabinet:** upload the 8 files in `src/FileCabinet/SuiteScripts/JEBuilder/` to `SuiteScripts/JEBuilder/`. If you use another folder, change `ASSET_DIR`.
-   **Fonts (optional, recommended):** upload these five Univers LT Pro files from the Nussbaum design system to `SuiteScripts/JEBuilder/fonts/`: `UniversLTPro-Condensed.ttf`, `UniversLTPro-BoldCond.ttf`, `UniversLTPro-45Light.ttf`, `UniversLTPro-55Roman.ttf` and `UniversLTPro-65Bold.ttf`. The page loads whichever ones are there and falls back to Arial Narrow and Helvetica Neue for the rest. The fonts are licensed for internal use only, so they are never committed to this repo.
-2. **Source folder:** create a File Cabinet folder for uploaded sources, for example `JE Builder Sources`, restricted to accounting. Put its internal ID in `SOURCE_FOLDER_ID` in `jeb_config.js` and re-upload the file. Until this is set, checks work but posting is switched off, and the page says so.
-3. **Service Type:** run `netsuite-excel/scripts/Probe-Segments.ps1`, then set the Service Type `field` (`cseg_...`) and `table` (`customrecord_cseg_...`) in `jeb_config.js`. Until then, a Service Type value is an error. It is never silently dropped.
+1. **Settings first:** in the `CONFIG` block at the top of `jeb_sl.js`, set `SOURCE_FOLDER_ID` to the internal ID of a File Cabinet folder for uploaded sources (for example `JE Builder Sources`, restricted to accounting). Until this is set, checks work but posting is switched off, and the page says so.
+2. **Service Type:** run `netsuite-excel/scripts/Probe-Segments.ps1`, then set the Service Type `field` (`cseg_...`) and `table` (`customrecord_cseg_...`) in the same `CONFIG` block. Until then, a Service Type value is an error. It is never silently dropped.
+3. **Upload one file:** `jeb_sl.js` to the File Cabinet (any folder, for example `SuiteScripts/JEBuilder/`).
+   **Fonts (optional):** upload three Univers LT Pro files from the Nussbaum design system to `SuiteScripts/JEBuilder/fonts/` (or change `FONT_DIR`): `UniversLTPro-Condensed.ttf`, `UniversLTPro-BoldCond.ttf` and `UniversLTPro-55Roman.ttf`. The page uses whichever are there and falls back to Arial Narrow and Helvetica Neue for the rest. The fonts are licensed for internal use only, so they are never committed to this repo.
 4. **Script record:** Customization → Scripting → Scripts → New → `jeb_sl.js` (Suitelet). Deployment: status *Testing* first, **leave "Execute As Role" blank** (so it runs as the user, NetSuite's permissions apply and *Created By* is the real person), audience = the accounting roles, then add a menu link (Transactions → Financial).
 5. **Role permissions** for users: Make Journal Entry (Create), Documents and Files (Create), plus View on Accounts, Accounting Periods, Subsidiaries, Departments, Classes, Locations, the Mode/Service Type segments, Customers and Vendors (for Name lookups).
 6. **First sandbox run, in order:** (a) open the page and confirm the subsidiary and period dropdowns fill; (b) paste the tests' sample lines and click **Check again**. Any *Unverified* column that is wrong surfaces here as a script error in the execution log. (c) Post a small JE and confirm the lines, Mode, memo stamp, external ID and attached file on the record. (d) Paste the same lines again and confirm the duplicate guard blocks them.
@@ -67,16 +77,18 @@ npm run preview   # needs Playwright; writes preview/out/*.png and findings.txt
 - Whether NetSuite itself rejects a second JE with the same external ID. The pre-check blocks duplicates either way, and `DUP_RCRD` is mapped to a clear message if NetSuite catches a double-click race.
 - `REQUIRED_DIMENSIONS` is a starting point (P&L lines need Department, Profit Center and Location). **Confirm it with the controller**, and add Mode/Service Type rules once known.
 - Per-subsidiary restrictions on departments, classes and locations, and GL period locks per subsidiary, aren't pre-checked. NetSuite still rejects them at save, and the message is shown and nothing is posted.
-- Phase 1 posts in the subsidiary's base currency only (no currency column).
+- **Currency is always USD.** The JE is posted in the subsidiary's currency, which is USD for every Nussbaum subsidiary, so there is no currency column. Amount cells may carry `$` or `USD` (`USD 1,234.56`, `1,234.56 USD`).
 
 ## Look and feel (Nussbaum design system)
 
-The page follows the Nussbaum design system for internal tools. Its tokens are copied into `jeb_page.html` and scoped to `#jeb`, so NetSuite's own styles aren't touched.
+The page follows the Nussbaum design system for internal tools. Its tokens are copied into `PAGE_HTML` and scoped to `#jeb`, so NetSuite's own styles aren't touched.
+
+- **Light and dark.** The settings icon (top right) opens an Appearance menu with Light and Dark, using the design system's light and dark tokens. The choice is remembered in that browser. NetSuite's own header stays light; in dark mode the page becomes a rich-black panel. Light is the default.
 
 - Near-monochrome grays. Red is used only for the one primary button (**Post journal entry**), focus rings, the STEP overlines, the ERROR word and the bad value itself, plus the single red **POSTED.** panel after a post.
 - Internal Blue, used sparingly, marks "every check passed", the setup notice and the drag-over state.
 - Status is a word (ERROR / WARNING / OK), never a red row. Each problem is listed on its own full-width line under its row, so it stays visible however wide the entry is.
-- Headings, labels, table headers and buttons are condensed and ALL CAPS. Body text is Univers Light/Roman in sentence case. Corners are 2px on inputs and buttons and 4px on cards. There are no gradients and no emoji.
+- Headings, labels, table headers and buttons are condensed and ALL CAPS. Body text is Univers Roman (the design system's choice for dense UI) in sentence case; figures use Univers Bold Condensed. Corners are 2px on inputs and buttons and 4px on cards. There are no gradients and no emoji.
 
 ## Design rules
 

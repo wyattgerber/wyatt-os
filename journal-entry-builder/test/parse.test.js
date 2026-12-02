@@ -3,7 +3,10 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
-const P = require('../src/FileCabinet/SuiteScripts/JEBuilder/jeb_parse.js');
+const { createSuitelet } = require('./harness');
+
+// jebParse is browser code kept in the Suitelet file; Node 22 has the same Blob/DecompressionStream/TextDecoder.
+const P = createSuitelet().lib.jebParse();
 
 test('Excel paste (tab-separated): quotes, embedded newlines and tabs, trailing blanks trimmed', () => {
   const text = 'Account\tDebit\tCredit\tMemo\r\n6100\t1,234.56\t\t"Fuel ""accrual""\r\nline 2"\r\n2100\t\t1,234.56\t"a\tb"\r\n\t\t\t\r\n';

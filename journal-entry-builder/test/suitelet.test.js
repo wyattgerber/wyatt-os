@@ -33,6 +33,24 @@ test('GET renders the page inside a NetSuite form with boot data and both script
   assert.deepEqual(boot.columns.find((c) => c.key === 'serviceType'), { key: 'serviceType', label: 'Service Type', enabled: false });
 });
 
+test('one file: the script returns only its entry point, and the page carries its own browser code', () => {
+  const sl = createSuitelet();
+  assert.deepEqual(Object.keys(sl.module), ['onRequest']);
+  const { html } = sl.get();
+  assert.match(html, /window\.JEBParse = \(function jebParse\(\)/);
+  assert.match(html, /\(function jebPage\(\)/);
+  assert.match(html, /id="jeb-settings-btn"/);
+  assert.match(html, /All amounts are in US dollars \(USD\)/);
+});
+
+test('fonts: only the uploaded Univers files are referenced', () => {
+  const none = createSuitelet().get().html;
+  assert.doesNotMatch(none, /@font-face/);
+  const some = createSuitelet({ fonts: ['UniversLTPro-BoldCond.ttf', 'UniversLTPro-55Roman.ttf'] }).get().html;
+  assert.equal((some.match(/@font-face/g) || []).length, 2);
+  assert.match(some, /font-family:"Univers LT Pro Cond";src:url\("\/core\/media\/media\.nl\?id=SuiteScripts%2FJEBuilder%2Ffonts%2FUniversLTPro-BoldCond\.ttf"\)/);
+});
+
 test('POST without the X-JEB header is refused (CSRF guard); bad JSON and unknown actions are 400', () => {
   const sl = createSuitelet();
   assert.equal(sl.post(body('post'), {}).status, 403);
