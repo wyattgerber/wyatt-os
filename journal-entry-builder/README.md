@@ -1,0 +1,86 @@
+# Journal Entry Builder (NetSuite Suitelet)
+
+One screen, one pipeline. Accountants **paste a range from Excel** or **drop a CSV/XLSX**. Every line then shows in a preview grid with its problems next to it. When every check passes, one click posts **one standard journal entry**, all or nothing, with the source file attached.
+
+> **STATUS (2026-12-02): Phase 1 is built and has only been tested locally.** It passes 35 Node tests, including the real Suitelet run end to end with stand-ins for NetSuite's modules, and a browser preview that drives the real page against the real Suitelet code (23 checks). **It has not run in NetSuite yet.** The SuiteQL column names marked *Unverified* below need a first run in the sandbox.
+
+```
+Browser (inside NetSuite)                     Suitelet (SuiteScript 2.1, runs as the user's own role)
+  paste TSV / drop CSV / drop XLSX  ->  table  ->  POST {action:'check'|'post', header, table, source}
+  jeb_parse.js (no libraries)                      jeb_core.checkEntry  <- jeb_lookup (SuiteQL, read-only)
+  jeb_page.js renders the result                   jeb_post.postEntry   -> N/file + N/record + attach
+```
+
+## What it checks before anything is posted
+
+| Check | Where |
+| --- | --- |
+| Debits = credits, to the cent (integer cents; amounts parsed from text, never floats) | `checkEntry` |
+| Period exists, is not closed or locked; date-from-period by default; warning if the date is outside the chosen period | header |
+| Subsidiary chosen, active, not an elimination subsidiary | header |
+| Account found by **account number** (`6100`, `6100 Fuel`, `6000 Parent : 6100 Child` all work); not inactive, not summary, not statistical (Phase 2), available to the subsidiary (incl. "include children") | line |
+| Department / Profit Center / Location / Mode / Service Type found by **external ID, then full name, then name**; ambiguous or inactive is an error, never a guess | line |
+| Required dimensions by account type (`REQUIRED_DIMENSIONS` in config) | line |
+| AR lines need a customer and AP lines need a vendor in Name. Intercompany (eliminate) accounts need a counterparty | line |
+| Amount problems: both debit and credit, negative, blank, not a number, more than 2 decimals | line |
+| **Duplicate guard:** external ID = `JEB-` + the JE # you typed, or `JEB-` + a SHA-256 of the resolved content (subsidiary, date, period, every line). The same lines can't be posted twice, whether they were pasted or dropped. | entry |
+
+`post` runs every check again in the same request and posts only if all pass. The page can't skip a check.
+
+## Map
+
+| Path | What |
+| --- | --- |
+| `src/FileCabinet/SuiteScripts/JEBuilder/jeb_sl.js` | Suitelet. GET returns the page in a NetSuite form (INLINEHTML). POST returns JSON. Requires an `X-JEB: 1` header (CSRF guard) |
+| `.../jeb_core.js` | **All rules live here.** Column mapping, amounts, matching by stable key, every check, the record plan, page render. Pure JS with no `N/` modules |
+| `.../jeb_lookup.js` | SuiteQL resolver: one query per kind per request, bound parameters only |
+| `.../jeb_post.js` | Saves the source file, then the JE (`isDynamic: false`, one `save()`), then attaches the file. Deletes the file if the JE save fails |
+| `.../jeb_config.js` | **The only file an admin edits:** source folder, dimension field IDs, required-dimension rules, limits |
+| `.../jeb_page.html`, `jeb_page.js` | The page (scoped CSS, no `innerHTML` with data) |
+| `.../jeb_parse.js` | Paste/CSV/TSV parser plus an XLSX reader (zip + `DecompressionStream`), with no library |
+| `test/` | `node --test`: core rules, parser (incl. a real `.xlsx` in `test/data/`), Suitelet end to end through `harness.js` |
+| `preview/run.js` | Dev only: real page in Chromium, real Suitelet code behind it, screenshots to `preview/out/` |
+
+## Run the tests
+
+```powershell
+cd journal-entry-builder; npm test
+```
+
+```powershell
+npm run preview   # needs Playwright; writes preview/out/*.png and findings.txt
+```
+
+## Install in the NetSuite sandbox
+
+1. **File Cabinet:** upload the 8 files in `src/FileCabinet/SuiteScripts/JEBuilder/` to `SuiteScripts/JEBuilder/`. If you use another folder, change `ASSET_DIR`.
+2. **Source folder:** create a File Cabinet folder for uploaded sources, for example `JE Builder Sources`, restricted to accounting. Put its internal ID in `SOURCE_FOLDER_ID` in `jeb_config.js` and re-upload the file. Until this is set, checks work but posting is switched off, and the page says so.
+3. **Service Type:** run `netsuite-excel/scripts/Probe-Segments.ps1`, then set the Service Type `field` (`cseg_...`) and `table` (`customrecord_cseg_...`) in `jeb_config.js`. Until then, a Service Type value is an error. It is never silently dropped.
+4. **Script record:** Customization → Scripting → Scripts → New → `jeb_sl.js` (Suitelet). Deployment: status *Testing* first, **leave "Execute As Role" blank** (so it runs as the user, NetSuite's permissions apply and *Created By* is the real person), audience = the accounting roles, then add a menu link (Transactions → Financial).
+5. **Role permissions** for users: Make Journal Entry (Create), Documents and Files (Create), plus View on Accounts, Accounting Periods, Subsidiaries, Departments, Classes, Locations, the Mode/Service Type segments, Customers and Vendors (for Name lookups).
+6. **First sandbox run, in order:** (a) open the page and confirm the subsidiary and period dropdowns fill; (b) paste the tests' sample lines and click **Check again**. Any *Unverified* column that is wrong surfaces here as a script error in the execution log. (c) Post a small JE and confirm the lines, Mode, memo stamp, external ID and attached file on the record. (d) Paste the same lines again and confirm the duplicate guard blocks them.
+
+## Unverified (check on the first sandbox run)
+
+- SuiteQL columns: `account.eliminate`, `account.includechildren`, the `accountsubsidiarymap` table, `transaction.externalid`, `customer.altname` / `vendor.altname`, `accountingperiod.alllocked`, and the Mode value table `customrecord_cseg_appf_mode`. The Mode **field** `cseg_appf_mode` is validated read-only by the Excel add-in.
+- Whether NetSuite itself rejects a second JE with the same external ID. The pre-check blocks duplicates either way, and `DUP_RCRD` is mapped to a clear message if NetSuite catches a double-click race.
+- `REQUIRED_DIMENSIONS` is a starting point (P&L lines need Department, Profit Center and Location). **Confirm it with the controller**, and add Mode/Service Type rules once known.
+- Per-subsidiary restrictions on departments, classes and locations, and GL period locks per subsidiary, aren't pre-checked. NetSuite still rejects them at save, and the message is shown and nothing is posted.
+- Phase 1 posts in the subsidiary's base currency only (no currency column).
+
+## Design rules
+
+- **One pipeline.** Paste, file (and later templates) all produce the same `table` and go through the same `checkEntry`. No route has its own rules.
+- **Server decides.** The page only reads input and shows results. Every rule runs in the Suitelet, and `post` re-checks.
+- **Stable keys only.** Account number, external ID or name, never internal IDs in the file, so the same file works in sandbox and production. Ambiguity is an error, not a guess.
+- **All or nothing.** One submission is one JE, written with a single `record.save()`. The source file is removed again if the save fails.
+- **No silent drops.** A column whose dimension is switched off is an error, an unknown header column is a warning, and nothing is ignored without telling the user.
+- **Audit:** the source file is attached, the header memo is stamped `[JE Builder: user, time, source]`, and there's one `log.audit` per post.
+
+## Phases
+
+1. **Phase 1, built:** paste and file drop → preview → checks → post a standard JE.
+2. **Phase 2:** saved templates (a custom record holding the lines, so the user types only the amounts; it feeds the same `table`) and **statistical JEs** (with the units type set on the header; lift `BLOCKED_ACCOUNT_TYPES.Stat`).
+3. **Phase 3:** advanced intercompany (could absorb the GP trial balance load), auto-reversal date, and submitting as Pending Approval once native JE approval is on.
+
+**Open question:** which entries cause the most pain today: accruals, reclasses, statistical loads or intercompany? If it's accruals or reclasses, templates are the next build. If it's statistical loads, Statistical JEs go first.

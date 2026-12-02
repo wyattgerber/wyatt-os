@@ -1,0 +1,102 @@
+<!-- JE Builder page. Rendered by jeb_sl.js inside a NetSuite form (INLINEHTML); styles are scoped to #jeb. -->
+<style>
+  #jeb { --fg:#1f2328; --muted:#5f6b76; --line:#d6dbe1; --soft:#f4f6f8; --accent:#1f5fa8; --err:#b3261e; --err-bg:#fdecea; --warn:#8a5a00; --warn-bg:#fff4dc; --ok:#1e6b34; --ok-bg:#e6f4ea;
+         color:var(--fg); font:13px/1.45 "Segoe UI", system-ui, -apple-system, sans-serif; max-width:1400px; margin:8px 0 40px; }
+  #jeb *, #jeb *::before, #jeb *::after { box-sizing:border-box; }
+  #jeb h2 { font-size:14px; margin:0 0 8px; }
+  #jeb .card { background:#fff; border:1px solid var(--line); border-radius:8px; padding:14px 16px; margin-bottom:12px; }
+  #jeb .fields { display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:10px 14px; }
+  #jeb .fields .wide { grid-column:span 2; }
+  #jeb label { display:block; font-weight:600; font-size:12px; margin-bottom:3px; }
+  #jeb label .opt { font-weight:400; color:var(--muted); }
+  #jeb input, #jeb select { width:100%; padding:6px 8px; border:1px solid var(--line); border-radius:6px; font:inherit; color:inherit; background:#fff; }
+  #jeb input:focus, #jeb select:focus, #jeb #jeb-drop:focus { outline:2px solid var(--accent); outline-offset:1px; }
+  #jeb .hint { color:var(--muted); font-size:12px; margin-top:3px; min-height:16px; }
+  #jeb button { padding:7px 14px; border:1px solid var(--accent); border-radius:6px; background:var(--accent); color:#fff; font:inherit; font-weight:600; cursor:pointer; }
+  #jeb button.secondary { background:#fff; color:var(--accent); }
+  #jeb button:disabled { opacity:.45; cursor:default; }
+  #jeb #jeb-drop { border:2px dashed var(--line); border-radius:8px; padding:22px 16px; text-align:center; cursor:pointer; background:var(--soft); }
+  #jeb #jeb-drop.over { border-color:var(--accent); background:#eaf1fb; }
+  #jeb #jeb-drop strong { font-size:14px; }
+  #jeb .src { margin-top:8px; color:var(--muted); font-size:12px; }
+  #jeb .bar { display:flex; flex-wrap:wrap; align-items:center; gap:8px 18px; padding:10px 16px; position:sticky; top:0; z-index:5; }
+  #jeb .stat b { font-variant-numeric:tabular-nums; }
+  #jeb .stat.bad b { color:var(--err); }
+  #jeb .stat.good b { color:var(--ok); }
+  #jeb .bar .spacer { flex:1; }
+  #jeb .msgs { list-style:none; margin:0 0 12px; padding:0; }
+  #jeb .msgs li { padding:7px 12px; border-radius:6px; margin-bottom:6px; }
+  #jeb .msgs li.error { background:var(--err-bg); color:var(--err); }
+  #jeb .msgs li.warning { background:var(--warn-bg); color:var(--warn); }
+  #jeb .msgs li.ok { background:var(--ok-bg); color:var(--ok); font-weight:600; }
+  #jeb .banner { padding:10px 14px; border-radius:8px; margin-bottom:12px; font-weight:600; }
+  #jeb .banner.ok { background:var(--ok-bg); color:var(--ok); }
+  #jeb .banner.err { background:var(--err-bg); color:var(--err); }
+  #jeb .banner a { color:inherit; }
+  #jeb .gridwrap { overflow:auto; max-height:65vh; border:1px solid var(--line); border-radius:8px; background:#fff; }
+  #jeb table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
+  #jeb th, #jeb td { padding:5px 8px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; white-space:nowrap; }
+  #jeb th { position:sticky; top:0; background:var(--soft); font-size:12px; z-index:1; }
+  #jeb td.num, #jeb th.num { text-align:right; }
+  #jeb td.rowno { color:var(--muted); }
+  #jeb td .sub { display:block; color:var(--muted); font-size:11px; max-width:260px; overflow:hidden; text-overflow:ellipsis; }
+  #jeb td.bad { background:var(--err-bg); color:var(--err); }
+  #jeb td.memo { white-space:normal; min-width:160px; max-width:300px; }
+  #jeb td.issues { white-space:normal; min-width:240px; color:var(--err); }
+  #jeb td.issues .w { color:var(--warn); }
+  #jeb tr.has-error td.rowno { border-left:3px solid var(--err); }
+  #jeb tfoot td { font-weight:700; background:var(--soft); }
+  #jeb .empty { padding:24px; text-align:center; color:var(--muted); }
+  #jeb .notready { background:var(--warn-bg); color:var(--warn); padding:8px 12px; border-radius:6px; margin-bottom:12px; }
+  #jeb [hidden] { display:none !important; }
+  #jeb .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); }
+</style>
+
+<div id="jeb">
+  <div id="jeb-notready" class="notready" hidden>Checks work, but posting is switched off until an admin sets the source-file folder (SOURCE_FOLDER_ID in jeb_config.js).</div>
+
+  <section class="card" aria-labelledby="jeb-h-header">
+    <h2 id="jeb-h-header">1. Entry</h2>
+    <div class="fields">
+      <div><label for="jeb-sub">Subsidiary</label><select id="jeb-sub"></select></div>
+      <div><label for="jeb-date">Date</label><input id="jeb-date" type="date"></div>
+      <div><label for="jeb-period">Posting period</label><select id="jeb-period"></select><div class="hint" id="jeb-period-hint"></div></div>
+      <div><label for="jeb-ref">JE # <span class="opt">(optional)</span></label><input id="jeb-ref" maxlength="40" placeholder="e.g. ACCR-2026-11-03"><div class="hint">Blocks posting the same JE # twice.</div></div>
+      <div class="wide"><label for="jeb-memo">Memo <span class="opt">(optional)</span></label><input id="jeb-memo" maxlength="800"></div>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="jeb-h-lines">
+    <h2 id="jeb-h-lines">2. Lines</h2>
+    <div id="jeb-drop" tabindex="0" role="button" aria-describedby="jeb-drop-help">
+      <strong>Copy the lines in Excel, click here, and press Ctrl+V</strong>
+      <div id="jeb-drop-help" class="hint">…or drop a CSV / XLSX file here, or <a href="#" id="jeb-browse">choose a file</a>. Include a header row (Account, Debit, Credit, Memo, …). <a href="#" id="jeb-template">Download a blank template</a>.</div>
+    </div>
+    <input id="jeb-file" type="file" accept=".csv,.tsv,.txt,.xlsx" class="sr" tabindex="-1" aria-hidden="true">
+    <div id="jeb-src" class="src" aria-live="polite"></div>
+  </section>
+
+  <div id="jeb-banner" class="banner" hidden role="status"></div>
+
+  <section id="jeb-preview" hidden aria-labelledby="jeb-h-preview">
+    <div class="card bar">
+      <h2 id="jeb-h-preview" class="sr">3. Check and post</h2>
+      <span class="stat" id="jeb-s-lines">Lines <b>0</b></span>
+      <span class="stat" id="jeb-s-debit">Debits <b>0.00</b></span>
+      <span class="stat" id="jeb-s-credit">Credits <b>0.00</b></span>
+      <span class="stat" id="jeb-s-diff">Difference <b>0.00</b></span>
+      <span class="stat" id="jeb-s-errors">Errors <b>0</b></span>
+      <span class="stat" id="jeb-s-warnings">Warnings <b>0</b></span>
+      <span class="spacer"></span>
+      <span id="jeb-busy" class="hint" aria-live="polite"></span>
+      <button type="button" class="secondary" id="jeb-clear">Clear</button>
+      <button type="button" class="secondary" id="jeb-recheck">Check again</button>
+      <button type="button" id="jeb-post" disabled>Post journal entry</button>
+    </div>
+    <ul id="jeb-msgs" class="msgs"></ul>
+    <div class="gridwrap"><table id="jeb-grid"><thead></thead><tbody></tbody><tfoot></tfoot></table></div>
+  </section>
+</div>
+
+<!--JEB:BOOT-->
+<!--JEB:SCRIPTS-->

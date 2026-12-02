@@ -1,0 +1,13 @@
+{
+  "name": "journal-entry-builder",
+  "version": "0.1.0",
+  "private": true,
+  "description": "NetSuite Suitelet: paste or drop JE lines, check everything, post one journal entry. Plain SuiteScript 2.1, no build step. Node is only for tests and the preview.",
+  "scripts": {
+    "test": "node --test",
+    "preview": "node preview/run.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
