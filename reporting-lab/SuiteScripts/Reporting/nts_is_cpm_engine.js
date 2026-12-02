@@ -330,7 +330,7 @@ var __api=(function(){
   let META = null, DATA = null, BSDATA = null;
   const state = {
     subs: new Set(), cols: [], preset: 'monthend', kind: 'is', asOf: null, basedOn: '', levels: {view:1, analyze:1}, layoutId: null, page: 0, qOpen: false, qOpenYr: {}, nLevel: 1,
-    mode: 'view', sens: 'normal', oldOR: false,
+    mode: 'view', sens: 'normal', oldOR: false, kpiPct: false,      // kpiPct: the KPI report shows % of Revenue under each period instead of CPM
     // dimension filters: Set of selected ids; 0 means untagged / no value
     pcs: null, deps: null, locs: null, mods: null, svcs: null
   };
@@ -353,13 +353,13 @@ var __api=(function(){
   // true = every section open · null = every section closed · false = follow each section's own arrow (Analyze)
   const expandAllNow = () => state.mode==='view' ? (level()>=1 ? true : null) : false;
   const isOpenSection = (expandAll, g) => expandAll===true || (expandAll!==null && !!open[g]);
-  const nMax = () => (isLayout() && curLayout() && curLayout().tx) ? 3 : 2;       // KPI: one more step opens CPM, % of Revenue and Per Working Day under every period
+  const nMax = () => (isLayout() && curLayout() && curLayout().tx) ? 3 : 2;       // KPI: one more step opens CPM (or % of Revenue) under every period
   function syncStepper(){
     if(isPivot()){ $('stepIn').disabled=true; $('stepOut').disabled=true; $('stepper').title='A pivot shows what you dragged in'; return; }
     if(lNest() && curLayout().nest==='all'){
       const R=visibleCols(), anyKids=R.some(r=>r.hasKids);
       $('stepIn').disabled = !anyKids || state.nLevel>=nMax(); $('stepOut').disabled = !anyKids || state.nLevel<=0;
-      $('stepper').title = ['Showing years only','Showing quarters under each year','Showing the months too','Showing the months, with CPM, % of Revenue and Per Working Day under every row'][state.nLevel];
+      $('stepper').title = ['Showing years only','Showing quarters under each year','Showing the months too','Showing the months, with '+tMetricName()+' under every row'][state.nLevel];
       return;
     }
     if(lNest()){
@@ -934,7 +934,7 @@ var __api=(function(){
   const bigHeads = () => isLayout() && !!(curLayout() && curLayout().fullMonths);
   const MONTHS_FULL = {Jan:'January',Feb:'February',Mar:'March',Apr:'April',Jun:'June',Jul:'July',Aug:'August',Sep:'September',Oct:'October',Nov:'November',Dec:'December'};
   const colName = s => bigHeads() ? String(s==null?'':s).replace(/\b(Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b/g, m=>MONTHS_FULL[m]) : s;
-  // Extra columns beside CPM, each headed with its text (the KPI report's % of Revenue and Per Working Day). A row fills them from the
+  // Extra columns beside CPM, each headed with its text (for example % of Revenue). A row fills them from the
   // hidden calculation lines named in its xc, formatted as its xfmt says: pct, usd or num.
   const xcolLabels = () => (isLayout() && !lNoCpm() && !isT() && curLayout() && Array.isArray(curLayout().xcols)) ? curLayout().xcols.map(String) : [];
   const xText = (row,i,k) => {
@@ -2290,20 +2290,16 @@ var __api=(function(){
     const nf=lines.find(l=>l.l==='Revenue NET of Fuel').c;
     add({l:'Operating Expense', t:'total', f:R(opex)});
     const ni=lines.find(l=>l.l==='Net Income before ESOP Expenses').c;
-    // Two columns beside CPM. % of Revenue: every dollar line over revenue (the statistical lines, ratios and balances have none).
-    // Per Working Day: on the line each is worked out from: Net Income before ESOP, Modified Gross Margin and Miles.
+    // % of Revenue: every dollar line over revenue (the statistical lines, ratios and balances have none). It shows instead of CPM under
+    // each period when the KPI switch is on.
     const hid=(f,fmt)=>{ const x=nc(); lines.push({c:x, l:'', t:'calc', fmt, i:0, h:true, f}); return x; };
     const revW=lines.find(l=>l.l==='Revenue w\\ FSC').c;
-    lines.filter(l=>l.t==='total' && !l.h && l.l!=='Operating Ratio').forEach(l=>{ l.xc=[hid(R(l.c)+'/'+R(revW),'pct'), null]; l.xfmt=['pct','usd']; });
-    // every line that has a CPM also has a figure per working day
-    const perDay=(code,fmt)=>{ const l=lines.find(x=>x.c===code); l.xc=l.xc||[null,null]; l.xc[1]=hid(R(code)+'/'+R(wd),fmt==='num'?'num':'calc'); l.xfmt=['pct',fmt]; };
-    lines.filter(l=>l.t==='total' && !l.h && l.xc).forEach(l=>perDay(l.c,'usd'));
-    perDay(mi,'num');                                           // miles per working day
+    lines.filter(l=>l.t==='total' && !l.h && l.l!=='Operating Ratio').forEach(l=>{ l.xc=[hid(R(l.c)+'/'+R(revW),'pct')]; l.xfmt=['pct']; });
     // the ratio, the balances and the statistics close the report
     const BOTTOM=['Operating Ratio','Total Equity','Total Interest Bearing Debt','Debt to Equity Ratio','Debt to EBITDAE Ratio','Cash Position','Miles','Trucks In Service','Working Days'];
     const tail=BOTTOM.map(n=>lines.find(l=>l.l===n && !l.h)).filter(Boolean);
     const rest=lines.filter(l=>tail.indexOf(l)<0);
-    return {lines:rest.concat(tail), pages:[{n:'All profit centers', f:{}}], nest:'all', xcols:['% of Revenue','Per Working Day'], fullMonths:true, T:true, tx:true};
+    return {lines:rest.concat(tail), pages:[{n:'All profit centers', f:{}}], nest:'all', xcols:['% of Revenue'], fullMonths:true, T:true, tx:true};
   }
   function annualLayout(){
     const lines=[]; let c=0; const nc=()=>++c;
@@ -2732,20 +2728,24 @@ var __api=(function(){
   }
   // "Columns down the side": a layout can show one row per column and one column per line (a table of periods)
   const isT = () => isLayout() && !!(curLayout() && curLayout().T);
-  // KPI: each period row shows the amounts only; opening a row (its + button, or Expand for all) adds CPM, % of Revenue and Per Working Day
+  // KPI: each period row shows the amounts only; opening a row (its + button, or Expand for all) adds CPM, or % of Revenue when switched
   const isTx = () => isT() && !!(curLayout() && curLayout().tx);
   const tOpenRow = r => { const o=state.tOpen||{}; return isTx() && (r.spec.uid in o ? !!o[r.spec.uid] : state.nLevel>=3); };
   const tXLabels = () => (isTx() && Array.isArray(curLayout().xcols)) ? curLayout().xcols.map(String) : [];
   // the figures under an open period row: [label, cells] where each cell has text and the raw number for Excel
+  // One figure under an open period row: CPM (the default), or % of Revenue when the KPI switch is on. A copy of the KPI report saved
+  // before Per Working Day was dropped may still carry that column; it is never shown.
+  const tPctCol = () => tXLabels().findIndex(l=>/^%\s*of\s*revenue$/i.test(l.trim()));
+  const tMetricName = () => (state.kpiPct && tPctCol()>=0) ? '% of Revenue' : 'CPM';
   function tMetric(ms, r, i){
-    const XL=tXLabels(), out=[['CPM', ms.map(m=>{ const c=m.cpms ? m.cpms[i] : null, v=m.vals[i];
+    const XL=tXLabels(), k=tPctCol();
+    if(state.kpiPct && k>=0) return [[XL[k], ms.map(m=>{ const col=m.xs && m.xs[k], v=col ? col[i] : null, f=m.xf && m.xf[k];
+        if(v===null||v===undefined||isNaN(v)) return {t:'', n:null, s:'amt'};
+        return {t: f==='usd' ? '$'+usd(v) : f==='num' ? Math.round(v).toLocaleString('en-US') : pct(v), n:v, s: f==='pct' ? 'pct' : 'amt'}; })]];
+    return [['CPM', ms.map(m=>{ const c=m.cpms ? m.cpms[i] : null, v=m.vals[i];
         if(m.kind!=='det' && m.kind!=='tot' && m.kind!=='ldet') return {t:'', n:null, s:'cpm'};
         const t=(c===null||c===undefined||isNaN(c)||v===null||v===undefined||isNaN(v)) ? '' : cpm(c);
         return {t, n:t===''?null:c, s:'cpm'}; })]];
-    XL.forEach((lab,k)=>out.push([lab, ms.map(m=>{ const col=m.xs && m.xs[k], v=col ? col[i] : null, f=m.xf && m.xf[k];
-        if(v===null||v===undefined||isNaN(v)) return {t:'', n:null, s:'amt'};
-        return {t: f==='usd' ? '$'+usd(v) : f==='num' ? Math.round(v).toLocaleString('en-US') : pct(v), n:v, s: f==='pct' ? 'pct' : 'amt'}; })]));
-    return out;
   }
   function tpose(rows, K){
     const ms=rows.filter(r=>['det','ldet','tot','calc','rate','ratio','ratio2','num2','miles'].includes(r.kind) && r.vals);
@@ -2756,7 +2756,7 @@ var __api=(function(){
     $('stmtHead').innerHTML='<tr class="hrow"><th></th>'+ms.map(m=>'<th class="grp tcol">'+esc(m.label)+'</th>').join('')+'</tr>';
     $('stmtBody').innerHTML=cols.map(({r,i})=>'<tr class="det trow'+(isCompare(r.kind)?' ccol':'')+(r.nestOf?' nrow':'')+'"><td>'
       + (r.hasKids ? '<button type="button" class="qtog" data-qtog="'+r.spec.uid+'" aria-expanded="'+r.open+'" aria-label="'+(r.open?'Roll up':'Show')+' '+esc(r.label)+'">'+(r.open?I.chev:I.right)+'</button>' : '')
-      + (isTx() ? '<button type="button" class="qtog mtog" data-mtog="'+r.spec.uid+'" aria-expanded="'+tOpenRow(r)+'" aria-label="'+(tOpenRow(r)?'Hide':'Show')+' CPM, % of Revenue and Per Working Day for '+esc(r.label)+'">'+(tOpenRow(r)?'\u2212':'+')+'</button>' : '')
+      + (isTx() ? '<button type="button" class="qtog mtog" data-mtog="'+r.spec.uid+'" aria-expanded="'+tOpenRow(r)+'" aria-label="'+(tOpenRow(r)?'Hide':'Show')+' '+tMetricName()+' for '+esc(r.label)+'">'+(tOpenRow(r)?'\u2212':'+')+'</button>' : '')
       + esc(r.label)+'</td>'
       + ms.map(m=>{ const [a,,neg]=cellText(m.kind, r, m.vals[i], m.cpms[i]); return '<td class="grp'+(neg?' neg':'')+'">'+a+'</td>'; }).join('')+'</tr>'
       + (tOpenRow(r) ? tMetric(ms,r,i).map(([lab,cells])=>'<tr class="det trow mrow'+(r.nestOf?' nrow':'')+'"><td>'+esc(lab)+'</td>'+cells.map(c=>'<td class="grp dim">'+c.t+'</td>').join('')+'</tr>').join('') : '')).join('');
@@ -3305,6 +3305,7 @@ var __api=(function(){
 
   function renderAll(){
     document.body.classList.toggle('bs', isBS());
+    document.body.classList.toggle('kpi', isTx());                  // the KPI report: its CPM / % of Revenue switch shows
     if(isBS()) document.body.classList.remove('layout');
     syncStepper();
     if(isBS()){ $('graphWrap').hidden=true; return renderAllBS(); }
@@ -3688,6 +3689,8 @@ var __api=(function(){
   $('stepIn').addEventListener('click',()=>stepLevel(1));
   try{ state.showAll = !DASH && localStorage.getItem('nts_is_showall')==='1'; }catch(e){}
   $('oldOR').checked=!!state.oldOR;
+  $('kpiPct').checked=!!state.kpiPct;
+  $('kpiPct').addEventListener('change',e=>{ state.kpiPct=e.target.checked; if(DATA && DATA.periods.length) renderAll(); });
   $('oldOR').addEventListener('change',e=>{ state.oldOR=e.target.checked;
     if(isBS()){ if(BSDATA) renderAll(); } else if(DATA && DATA.periods.length) renderAll(); });
   $('showAll').checked=!!state.showAll;

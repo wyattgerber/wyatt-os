@@ -20,39 +20,61 @@ test('EXT_URL: each kind opens the right outside page', () => {
     assert.equal(EXT_URL('integrity', 'a b&c'), 'https://integrity.nussbaum.com/move/a%20b%26c', 'the id is URL-encoded');
 });
 
-// ---- tMetric ----
-function makeTMetric(xcols) {
-    const ctx = { xcols };
+// ---- tMetric: one figure under each open KPI period row, CPM by default or % of Revenue when switched ----
+function makeTMetric(xcols, kpiPct) {
     const src = [
         PAGE.match(/  const usd = n => .*\n/)[0], PAGE.match(/  const cpm = n => .*\n/)[0], PAGE.match(/  const pct = n => .*\n/)[0],
         'const tXLabels = () => xcols ? xcols.map(String) : [];',
-        sliceDecl(PAGE, 'function tMetric('), 'tMetric;'
+        PAGE.match(/  const tPctCol = \(\) => .*\n/)[0], PAGE.match(/  const tMetricName = \(\) => .*\n/)[0],
+        sliceDecl(PAGE, 'function tMetric('), '({tMetric, tMetricName});'
     ].join('\n');
-    return vm.runInNewContext(src, ctx);
+    return vm.runInNewContext(src, { xcols, state: { kpiPct: !!kpiPct } });
 }
+const MS = [
+    { kind: 'det', vals: [1000, 2000], cpms: [1.2346, -0.5], xs: [[0.25, 0.5], [50, 100]], xf: ['pct', 'usd'] },
+    { kind: 'calc', vals: [5, 6], cpms: [0.1, 0.2], xs: [[null, NaN], [null, null]], xf: ['pct', 'usd'] },
+    { kind: 'tot', vals: [null, 2000], cpms: [1, 2], xs: [], xf: [] }
+];
 
-test('tMetric: CPM row, then one row per extra column, formatted by kind', () => {
-    const tMetric = makeTMetric(['% of Revenue', 'Per Working Day', 'Loads']);
-    const ms = [
-        { kind: 'det', vals: [1000, 2000], cpms: [1.2346, -0.5], xs: [[0.25, 0.5], [50, 100], [12.4, 13.6]], xf: ['pct', 'usd', 'num'] },
-        { kind: 'calc', vals: [5, 6], cpms: [0.1, 0.2], xs: [[null, NaN], [null, null], [null, null]], xf: ['pct', 'usd', 'num'] },
-        { kind: 'tot', vals: [null, 2000], cpms: [1, 2], xs: [], xf: [] }
-    ];
-    const out = deqRows(tMetric(ms, {}, 0));
-    deq(out.map(r => r[0]), ['CPM', '% of Revenue', 'Per Working Day', 'Loads']);
-    deq(out[0][1], [{ t: '$1.235', n: 1.2346, s: 'cpm' }, { t: '', n: null, s: 'cpm' }, { t: '', n: null, s: 'cpm' }],
-        'CPM shows on detail and total rows only, and is blank when the amount is missing');
-    deq(out[1][1][0], { t: '25.0%', n: 0.25, s: 'pct' });
-    deq(out[2][1][0], { t: '$50', n: 50, s: 'amt' });
-    deq(out[3][1][0], { t: '12', n: 12.4, s: 'amt' });
-    deq(out[1][1][1], { t: '', n: null, s: 'amt' }, 'missing extra value is blank');
-    deq(deqRows(tMetric(ms, {}, 1))[0][1][0], { t: '($0.500)', n: -0.5, s: 'cpm' }, 'negative CPM in brackets');
+test('tMetric default: CPM only, on detail and total rows, blank when the amount is missing', () => {
+    const { tMetric, tMetricName } = makeTMetric(['% of Revenue']);
+    const out = deqRows(tMetric(MS, {}, 0));
+    deq(out.map(r => r[0]), ['CPM']);
+    deq(out[0][1], [{ t: '$1.235', n: 1.2346, s: 'cpm' }, { t: '', n: null, s: 'cpm' }, { t: '', n: null, s: 'cpm' }]);
+    deq(deqRows(tMetric(MS, {}, 1))[0][1][0], { t: '($0.500)', n: -0.5, s: 'cpm' }, 'negative CPM in brackets');
+    assert.equal(tMetricName(), 'CPM');
 });
 
-test('tMetric: with no extra columns only the CPM row', () => {
-    const out = makeTMetric(null)([{ kind: 'ldet', vals: [1], cpms: [2] }], {}, 0);
-    assert.equal(out.length, 1);
-    assert.equal(out[0][0], 'CPM');
+test('tMetric switched: % of Revenue only, no CPM', () => {
+    const { tMetric, tMetricName } = makeTMetric(['% of Revenue'], true);
+    const out = deqRows(tMetric(MS, {}, 0));
+    deq(out.map(r => r[0]), ['% of Revenue']);
+    deq(out[0][1][0], { t: '25.0%', n: 0.25, s: 'pct' });
+    deq(out[0][1][1], { t: '', n: null, s: 'amt' }, 'missing value is blank');
+    assert.equal(tMetricName(), '% of Revenue');
+});
+
+test('tMetric: a saved copy that still has Per Working Day never shows it, either way', () => {
+    for (const on of [false, true]) {
+        const out = deqRows(makeTMetric(['% of Revenue', 'Per Working Day'], on).tMetric(MS, {}, 0));
+        assert.equal(out.length, 1);
+        assert.notEqual(out[0][0], 'Per Working Day');
+    }
+});
+
+test('tMetric switched on a layout with no % of Revenue column falls back to CPM', () => {
+    const { tMetric, tMetricName } = makeTMetric(null, true);
+    deq(deqRows(tMetric([{ kind: 'ldet', vals: [1], cpms: [2] }], {}, 0)).map(r => r[0]), ['CPM']);
+    assert.equal(tMetricName(), 'CPM');
+});
+
+test('KPI report: Per Working Day is gone, the switch sits beside Use Old OR and shows only on the KPI report', () => {
+    assert.match(PAGE, /nest:'all', xcols:\['% of Revenue'\], fullMonths:true, T:true, tx:true\}/);
+    assert.doesNotMatch(PAGE, /perDay|xcols:\['% of Revenue','Per Working Day'\]/);
+    assert.match(PAGE, /<span>Use Old OR<\/span><\/label>\s*<label class="sw sw-inline kpi-only"[^>]*><input type="checkbox" id="kpiPct">/);
+    assert.match(PAGE, /body:not\(\.kpi\) \.kpi-only\{display:none !important\}/);
+    assert.match(PAGE, /document\.body\.classList\.toggle\('bs', isBS\(\)\);\n    document\.body\.classList\.toggle\('kpi', isTx\(\)\);/);
+    assert.match(PAGE, /oldOR: false, kpiPct: false,/);
 });
 function deqRows(x) { return JSON.parse(JSON.stringify(x)); }
 

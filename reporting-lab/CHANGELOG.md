@@ -16,7 +16,7 @@ Branch `claude/reporting-lab`. Files are in `SuiteScripts/Reporting/`. Nothing w
 | Schedules | Recipients hidden from users who can't change the schedule. The page, the Suitelet and the engine changed. |
 | Dashboard | New `nts_is_cpm_portlet.js`, plus a dashboard mode on the page (`?dash=1`). The engine was regenerated. |
 
-Run the tests with Node 18 or later. They use mocked `N/*` modules and nothing in `tests/` goes to NetSuite. All 54 pass.
+Run the tests with Node 18 or later. They use mocked `N/*` modules and nothing in `tests/` goes to NetSuite. All 57 pass.
 
 ```
 node --test reporting-lab/tests/*.test.js
@@ -132,6 +132,18 @@ Other ids for reference:
   - Adds `N/query`. `BUILD = '2026-11-18a'`.
 - **`nts_is_cpm_page.html`:** `KPI_DEBT` is now 2700, 2720, 2730, 2760 and 2790. It is used only by the KPI Summary's "Total Interest Bearing Debt" row, which feeds "Debt to Equity Ratio" and "Debt to EBITDAE Ratio". Build marker 2026-11-18. The engine was regenerated.
 - **`nts_is_cpm_portlet.js`:** comments only. The production script id is `customscript_report_dashboard`, the sandbox deployment is `customdeploy_report_lab_dashboard`, and the Suitelet is no longer called "the sandbox Suitelet".
+
+## KPI report: CPM or % of Revenue (2026-12-02)
+
+- **Per Working Day is gone** from the KPI report: its hidden calculation lines and its extra column. The Working Days row stays.
+- **One figure under each open period row:** CPM by default, or % of Revenue when the new **Show % of Revenue** switch is on.
+  - The switch sits next to Use Old OR and shows only on the KPI report.
+  - It starts off (CPM) each time the page opens.
+  - Excel and PDF follow the switch, because they use the same function as the screen (`tMetric`).
+- A copy of the KPI report saved before this change may still list Per Working Day. It is never shown.
+- **Not included:**
+  - Scheduled KPI emails and the dashboard portlet always show CPM, because neither saves the switch.
+  - Build marker 2026-12-02. The engine was regenerated.
 
 ## Not verifiable from the repo
 
