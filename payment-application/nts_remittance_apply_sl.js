@@ -1523,7 +1523,7 @@ function (serverWidget, query, file, task, runtime, url) {
         }
         var saved = null;
         try { saved = localStorage.getItem(cfg.tabKey); } catch (e) { /* private window */ }
-        showTab(saved === 'manual' ? 'manual' : 'file');
+        showTab(cfg.tab || (saved === 'manual' ? 'manual' : 'file'));
 
         // ---- Template download -------------------------------------------
         // Built in the browser: the exact header row, with a BOM so Excel
@@ -2150,7 +2150,7 @@ function (serverWidget, query, file, task, runtime, url) {
                (opts.upload
                    ? script(clientUpload, {
                          maxBytes: MAX_CSV_BYTES, layout: EXPECTED_LAYOUT, headerCsv: HEADER_CSV,
-                         templateName: TEMPLATE_NAME, tabKey: TAB_KEY
+                         templateName: TEMPLATE_NAME, tabKey: TAB_KEY, tab: opts.tab || null
                      }) +
                      script(clientManual, {
                          fields: MANUAL_FIELDS, csvKeys: MANUAL_CSV_KEYS,
@@ -2189,7 +2189,7 @@ function (serverWidget, query, file, task, runtime, url) {
 
     // ---- Upload page ---------------------------------------------------
 
-    function renderUpload(context, errorTitle, errorMessage) {
+    function renderUpload(context, errorTitle, errorMessage, tab) {
         var body = [];
 
         body.push('<div id="nbpa-upload">');
@@ -2271,7 +2271,8 @@ function (serverWidget, query, file, task, runtime, url) {
         writeHtml(context, page({
             title: 'Apply a remittance',
             body:  body.join(''),
-            upload: true
+            upload: true,
+            tab:    tab === 'manual' || tab === 'file' ? tab : null
         }), { custpage_action: 'analyze' });
     }
 
@@ -2465,9 +2466,15 @@ function (serverWidget, query, file, task, runtime, url) {
                 '<div class="nbpa-stat-value">' + errorRows + ' of ' + rows.length + '</div></div>' +
             '</div>');
 
+        // Rows typed on the Enter manually tab: talk about entries, not a file,
+        // and send people back to the grid (their rows are still there).
+        var manual  = fileName === MANUAL_SOURCE;
+        var backUrl = selfUrl(manual ? { tab: 'manual' } : {});
+
         if (bad.length && ok.length) {
             body.push('<div class="nbpa-info"><strong>Creating payments is per batch.</strong> ' +
-                      'You can create the ready ones now and fix the blocked ones in the file later. ' +
+                      'You can create the ready ones now and fix the blocked ones ' +
+                      (manual ? 'afterwards' : 'in the file later') + '. ' +
                       'One bad row does not hold up the others.</div>');
         }
 
@@ -2479,13 +2486,18 @@ function (serverWidget, query, file, task, runtime, url) {
                 'onclick="nbpaSubmit(this)">Create ' + ok.length + ' payment' + (ok.length === 1 ? '' : 's') +
                 '</button>' +
                 '<span class="nbpa-bar-total">Deposits total<b>$' + money(cash) + '</b></span>' +
-                '<a class="nbpa-btn nbpa-btn--ghost" href="' + selfUrl({}) + '">Start over</a>' +
+                '<a class="nbpa-btn nbpa-btn--ghost" href="' + backUrl + '">' +
+                (manual ? 'Back to manual entry' : 'Start over') + '</a>' +
                 '</div>');
         } else {
-            body.push(alertBox('Nothing can be created from this file',
-                               'Fix the rows flagged above and drop the corrected file again.'));
-            body.push('<div class="nbpa-actions"><a class="nbpa-btn nbpa-btn--secondary" href="' +
-                      selfUrl({}) + '">Upload a corrected file</a></div>');
+            body.push(manual
+                ? alertBox('Nothing can be created from these entries',
+                           'Go back to manual entry, fix the rows flagged above, and look them up again. ' +
+                           'Your rows are still there.')
+                : alertBox('Nothing can be created from this file',
+                           'Fix the rows flagged above and drop the corrected file again.'));
+            body.push('<div class="nbpa-actions"><a class="nbpa-btn nbpa-btn--secondary" href="' + backUrl + '">' +
+                      (manual ? 'Back to manual entry' : 'Upload a corrected file') + '</a></div>');
         }
 
         writeHtml(context, page({
@@ -2802,7 +2814,7 @@ function (serverWidget, query, file, task, runtime, url) {
                 renderStatus(context, params.payload);
                 return;
             }
-            renderUpload(context);
+            renderUpload(context, null, null, params.tab);
             return;
         }
 
@@ -2893,7 +2905,9 @@ function (serverWidget, query, file, task, runtime, url) {
 
         } catch (e) {
             log.error({ title: 'Analysis failed', details: e.name + ': ' + e.message });
-            renderUpload(context, 'We could not read ' + fileName, e.message);
+            renderUpload(context,
+                         fileName === MANUAL_SOURCE ? 'We could not read your entries' : 'We could not read ' + fileName,
+                         e.message, fileName === MANUAL_SOURCE ? 'manual' : null);
             return;
         }
 
