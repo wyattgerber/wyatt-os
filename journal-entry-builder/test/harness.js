@@ -13,6 +13,8 @@ function fakeQuery(state) {
     const P = params.map((p) => String(p).toUpperCase());
     if (/FROM subsidiary/.test(sql)) return fx.SUBSIDIARIES.map((s) => ({ ...s, isinactive: TF(s.isinactive), iselimination: TF(s.iselimination) }));
     if (/FROM accountingperiod/.test(sql)) return fx.PERIODS.map((p) => ({ ...p, closed: TF(p.closed), alllocked: TF(p.alllocked), isadjust: TF(p.isadjust), isinactive: TF(p.isinactive) }));
+    if (/FROM account WHERE isinactive = 'F' AND issummary = 'F'/.test(sql)) return fx.ACCOUNTS.filter((a) => !a.isinactive && !a.issummary)
+      .map((a) => ({ acctnumber: a.acctnumber, name: a.name, accttype: a.accttype })).sort((a, b) => a.acctnumber.localeCompare(b.acctnumber));
     if (/FROM account WHERE/.test(sql)) return fx.ACCOUNTS.filter((a) => P.includes(a.acctnumber.toUpperCase()))
       .map((a) => ({ id: a.id, acctnumber: a.acctnumber, name: a.name, accttype: a.accttype, isinactive: TF(a.isinactive), issummary: TF(a.issummary), eliminate: TF(a.eliminate), includechildren: TF(a.includechildren) }));
     if (/FROM accountsubsidiarymap/.test(sql)) return fx.ACCOUNTS.filter((a) => params.includes(a.id)).flatMap((a) => a.subsidiaries.map((s) => ({ account: a.id, subsidiary: s })));

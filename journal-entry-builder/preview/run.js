@@ -172,6 +172,16 @@ const tsv = (t) => t.map((r) => r.join('\t')).join('\r\n') + '\r\n';
   await cell(2, 'Account').fill('2100');
   await cell(2, 'Credit').fill('250');
   await settled();
+  check(await cell(1, 'Account').getAttribute('list') === 'jeb-list-account' && await page.locator('#jeb-list-account option').count() > 5, 'Account box has a drop-down list of accounts');
+  check(await page.locator('#jeb-list-account option[value="6100"]').getAttribute('label') === '6100 Fuel Expense', 'Account list shows number and name');
+  check(await cell(1, 'Department').getAttribute('list') === 'jeb-list-department' && await page.locator('#jeb-list-department option[value="Operations : Shop"]').count() === 1, 'Department box lists departments by full name');
+  check(await cell(1, 'Mode').getAttribute('list') === 'jeb-list-mode' && await cell(1, 'Memo').getAttribute('list') === null, 'Dimensions have lists; Memo does not');
+  check(await cell(1, 'Service Type').getAttribute('list') === null, 'Service Type has no list until it is set up');
+  await cell(3, 'Department').fill('Operations : Shop'); // a value picked from the list resolves cleanly
+  await settled();
+  check(!(await text('#jeb-grid tbody')).includes('matches 2'), 'A full name from the list is never ambiguous');
+  await cell(3, 'Department').fill('');
+  await settled();
   check((await text('#jeb-s-errors b')) === '0' && (await text('#jeb-s-debit b')) === '$250.00', 'Typed lines are checked: 0 errors, $250.00');
   check(await page.evaluate(() => { const w = document.querySelector('#jeb .gridwrap'); return w.scrollWidth <= w.clientWidth; }), 'Standard grid with resolved names fits at 1280px without scrolling sideways');
   check((await text('#jeb-grid tbody')).includes('6100 Fuel Expense'), 'Typed account shows the account it matched');
@@ -200,6 +210,7 @@ const tsv = (t) => t.map((r) => r.join('\t')).join('\r\n') + '\r\n';
   const heads = await page.locator('#jeb-grid thead th').allInnerTexts();
   check(heads.includes('SUBSIDIARY') && heads.includes('DUE TO/FROM'), `Intercompany adds the Subsidiary and Due To/From columns (${heads.filter(Boolean).join(', ')})`);
   check((await page.locator('#jeb-sub-label').innerText()).toUpperCase() === 'ORIGINATING SUBSIDIARY', 'Subsidiary becomes Originating subsidiary');
+  check(await cell(1, 'Subsidiary').getAttribute('list') === 'jeb-list-subsidiary' && await cell(1, 'Due To/From').getAttribute('list') === 'jeb-list-subsidiary', 'Subsidiary and Due To/From have the subsidiary list');
   check(await cell(1, 'Subsidiary').getAttribute('placeholder') === 'Parent Company : NTS', 'A blank line subsidiary shows the originating one');
   // no sideways scrolling: intercompany (the widest grid) at a laptop and a wide monitor
   const noHScroll = () => page.evaluate(() => { const w = document.querySelector('#jeb .gridwrap'); return w.scrollWidth - w.clientWidth; });

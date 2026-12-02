@@ -676,6 +676,12 @@ define(['N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/log', 'N/query', 'N/re
             }));
           },
 
+          // Every account a line can use, for the Account pick list: active, not a summary, has a number.
+          accountList: () => once('accountList', () => run(
+            "SELECT acctnumber, accountsearchdisplayname AS name, accttype FROM account " +
+            "WHERE isinactive = 'F' AND issummary = 'F' AND acctnumber IS NOT NULL ORDER BY acctnumber"
+          ).map((r) => ({ acctnumber: String(r.acctnumber), name: r.name, accttype: r.accttype }))),
+
           // Whole value list of one dimension (these lists are short). Custom segment value records have no fullname.
           dimension: (dim) => once('dim:' + dim.key, () => {
             if (!/^[a-z_][a-z0-9_]*$/i.test(dim.table)) throw new Error('Bad dimension table in CONFIG: ' + dim.table);
@@ -1098,6 +1104,7 @@ define(['N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/log', 'N/query', 'N/re
           $(id).addEventListener(id === 'jeb-memo' ? 'input' : 'change', () => { updateDateStatus(); updatePlaceholders(); scheduleCheck(); });
         }
         for (const r of document.querySelectorAll('#jeb input[name="jeb-type"]')) r.addEventListener('change', () => setType(r.value));
+        buildPickLists();
         updateDateStatus();
 
         const drop = $('jeb-drop');
@@ -1252,6 +1259,21 @@ define(['N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/log', 'N/query', 'N/re
 
       const X_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
 
+      /**
+       * One shared <datalist> per list. A cell that has one shows a drop-down you can scroll through, or type to
+       * narrow it (like Excel data validation). Anything typed is still checked, so a value not on the list is flagged.
+       */
+      const listFor = (key) => (key === 'dueToFrom' ? 'subsidiary' : key);
+      function buildPickLists() {
+        const lists = BOOT.lists || {};
+        for (const [key, items] of Object.entries(lists)) {
+          if (!items || !items.length) continue;
+          const dl = el('datalist', { id: `jeb-list-${key}` });
+          dl.append(...items.map((it) => el('option', { value: it.v, label: it.l || null })));
+          $('jeb').append(dl);
+        }
+      }
+
       function buildGrid() {
         const cols = columns();
         const grid = $('jeb-grid');
@@ -1280,6 +1302,10 @@ define(['N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/log', 'N/query', 'N/re
               inputmode: c.key === 'debit' || c.key === 'credit' ? 'decimal' : null, autocomplete: 'off', spellcheck: 'false',
             });
             input.value = row.cells[c.key] || '';
+            if (BOOT.lists && BOOT.lists[listFor(c.key)] && BOOT.lists[listFor(c.key)].length) {
+              input.setAttribute('list', `jeb-list-${listFor(c.key)}`);
+              input.classList.add('picklist');
+            }
             if (state.posted) input.disabled = true;
             input.addEventListener('input', () => { row.cells[c.key] = input.value; scheduleCheck(); });
             input.addEventListener('paste', (e) => onCellPaste(e, row, c.key));
@@ -1777,6 +1803,9 @@ define(['N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/log', 'N/query', 'N/re
   #jeb table.grid td.status .tag, #jeb table.grid .issues .tag { letter-spacing:.08em; }
   #jeb input.cell { display:block; width:100%; min-width:0; min-height:34px; padding:5px 6px; font-size:14px; }
   #jeb input.c-debit, #jeb input.c-credit { text-align:right; font-variant-numeric:tabular-nums; }
+  #jeb input.picklist { padding-right:2px; }
+  #jeb input.picklist::-webkit-calendar-picker-indicator { opacity:.55; cursor:pointer; margin-left:0; }
+  #jeb input.picklist:hover::-webkit-calendar-picker-indicator, #jeb input.picklist:focus::-webkit-calendar-picker-indicator { opacity:1; }
   @media (max-width: 900px) { #jeb table.grid { min-width:900px; } } /* phones: scroll rather than crush */
   #jeb input.cell:disabled { background:var(--bg-2); color:var(--fg-2); border-color:transparent; }
   #jeb table.grid td.bad input.cell { border:2px solid var(--err); }
@@ -1888,7 +1917,7 @@ define(['N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/log', 'N/query', 'N/re
     <div id="jeb-bysub" class="bysub" hidden aria-label="Totals by subsidiary"></div>
     <ul id="jeb-msgs" class="msgs"></ul>
     <div class="gridwrap"><table id="jeb-grid" class="grid"><thead></thead><tbody></tbody><tfoot></tfoot></table></div>
-    <div class="gridactions"><button type="button" class="btn btn--secondary" id="jeb-add">Add line</button><span class="help">Tip: paste a block of cells into any cell to fill it across and down. Enter moves to the next line.</span></div>
+    <div class="gridactions"><button type="button" class="btn btn--secondary" id="jeb-add">Add line</button><span class="help">Account and dimension boxes have a drop-down list: click the arrow to scroll through it, or start typing to narrow it. Paste a block of cells into any cell to fill it across and down. Enter moves to the next line.</span></div>
   </section>
 </div>
 
@@ -1962,6 +1991,26 @@ define(['N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/log', 'N/query', 'N/re
       response.write(JSON.stringify(Object.assign({ status }, body)));
     }
 
+    /**
+     * Pick lists for the grid (like Excel data validation): every postable account and every active value of each
+     * dimension that is set up, plus subsidiaries for intercompany lines. Values are what the checks match on.
+     */
+    function pickLists(resolver) {
+      const lists = {};
+      lists.account = resolver.accountList()
+        .filter((a) => !config.BLOCKED_ACCOUNT_TYPES[a.accttype])
+        .map((a) => ({ v: a.acctnumber, l: a.name && a.name !== a.acctnumber ? a.name : '' }));
+      for (const d of config.DIMENSIONS) {
+        if (!d.field) continue;
+        lists[d.key] = resolver.dimension(d).filter((r) => !r.isinactive)
+          .map((r) => ({ v: d.hierarchical ? (r.fullname || r.name) : r.name, l: '' }))
+          .sort((a, b) => a.v.localeCompare(b.v, 'en', { numeric: true, sensitivity: 'base' }));
+      }
+      lists.subsidiary = resolver.subsidiaries().filter((s) => !s.isinactive && !s.iselimination)
+        .map((s) => ({ v: s.name, l: s.fullname && s.fullname !== s.name ? s.fullname : '' }));
+      return lists;
+    }
+
     function page(context) {
       const resolver = lookup.createResolver();
       const mod = moduleFolder();
@@ -1975,6 +2024,7 @@ define(['N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/log', 'N/query', 'N/re
         maxSourceBytes: config.MAX_SOURCE_BYTES,
         postReady: !!src.id,
         setupMessage: src.error || '',
+        lists: pickLists(resolver),
       };
       // The browser code lives in this file as real functions; their source text is copied into the page.
       const scripts = [`window.JEBParse = (${jebParse.toString()})();`, `(${jebPage.toString()})();`];

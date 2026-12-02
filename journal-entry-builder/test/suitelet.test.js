@@ -37,6 +37,16 @@ test('GET renders the page inside a NetSuite form with boot data and both script
   assert.equal(boot.periods.find((p) => p.name === 'Oct 2026').closed, true);
   assert.deepEqual(boot.columns.find((c) => c.key === 'serviceType'), { key: 'serviceType', label: 'Service Type', ic: false, enabled: false });
   assert.deepEqual(boot.columns.filter((c) => c.ic).map((c) => c.label), ['Subsidiary', 'Due To/From']);
+  // pick lists: active, non-summary, non-statistical accounts; active dimension values (full names); subsidiaries
+  const acctNos = boot.lists.account.map((a) => a.v);
+  assert.ok(acctNos.includes('6100') && acctNos.includes('2100'));
+  assert.ok(!acctNos.includes('6200') && !acctNos.includes('6000') && !acctNos.includes('9100')); // inactive, summary, statistical
+  assert.deepEqual(boot.lists.account.find((a) => a.v === '6100'), { v: '6100', l: '6100 Fuel Expense' });
+  assert.deepEqual(boot.lists.department.map((d) => d.v), ['Admin : Accounting', 'Admin : Shop', 'Operations', 'Operations : Shop']); // no inactive
+  assert.deepEqual(boot.lists.class.map((d) => d.v), ['Dedicated : Caterpillar', 'OTR']);
+  assert.deepEqual(boot.lists.mode.map((d) => d.v), ['Brokerage', 'Truckload']);
+  assert.equal(boot.lists.serviceType, undefined); // not set up yet: no list
+  assert.deepEqual(boot.lists.subsidiary.map((s) => s.v), ['Parent Company', 'NTS', 'Creative Transportation - CTI']);
 });
 
 test('one file: the script returns only its entry point, and the page carries its own browser code', () => {

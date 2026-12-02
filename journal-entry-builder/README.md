@@ -30,6 +30,8 @@ Browser (inside NetSuite)                     Suitelet jeb_sl.js (SuiteScript 2.
 
 **Intercompany** (Entry type switch in Step 1) posts a NetSuite **Advanced Intercompany Journal Entry**. Extra columns: **Subsidiary** (blank = the originating subsidiary) and **Due To/From** (the other subsidiary, required on intercompany/eliminate accounts). Extra checks: each subsidiary's lines balance on their own, at least two subsidiaries, Due To/From is a different subsidiary, every account is available to its line's subsidiary. A standard entry refuses lines for other subsidiaries and points to Intercompany.
 
+**Pick lists** (like Excel data validation): Account, every dimension that is set up, and on intercompany entries Subsidiary and Due To/From have a drop-down to scroll through or narrow by typing. Accounts list active, non-summary, non-statistical accounts (number + name); dimensions list active values by full name (so a picked value is never ambiguous). The lists come from NetSuite when the page loads. A value typed that is not on a list is still checked and flagged.
+
 **The grid** is the single source of truth: typing, pasting a block into a cell (fills across and down), and importing all change it, and every check sends it. Enter moves down (adding a line at the bottom); lines can be added and removed; after posting the grid is read-only until **Start a new entry**.
 
 ## Map
