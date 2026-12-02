@@ -32,10 +32,6 @@ function createSuitelet(opts = {}) {
   const state = { searches: [], queries: [], files: [], deleted: [], records: [], attached: [], logs: [], posted: {}, nextId: 9001, failSave: null, failAttach: false };
   const stubs = {
     'N/query': fakeQuery(state),
-    'N/ui/serverWidget': {
-      FieldType: { INLINEHTML: 'inlinehtml' },
-      createForm: ({ title }) => { const form = { title, fields: [] }; form.addField = (f) => { const fld = { ...f }; form.fields.push(fld); return fld; }; return form; },
-    },
     'N/file': {
       Type: { CSV: 'CSV', PLAINTEXT: 'PLAINTEXT', EXCEL: 'EXCEL' },
       create: (spec) => ({ save: () => { const id = String(500 + state.files.length); state.files.push({ id, ...spec }); return id; } }),
@@ -89,11 +85,14 @@ function createSuitelet(opts = {}) {
   const { suitelet: sl, lib } = loadSuitelet(stubs);
   const config = lib.CONFIG;
 
-  /** GET: returns the HTML the form would show. */
+  /** GET: returns the full HTML page and its headers. */
   function get() {
-    let page;
-    sl.onRequest({ request: { method: 'GET', headers: {} }, response: { writePage: (f) => { page = f; } } });
-    return { title: page.title, html: page.fields[0].defaultValue };
+    const out = { headers: {}, html: '' };
+    sl.onRequest({ request: { method: 'GET', headers: {} }, response: {
+      setHeader: ({ name, value }) => { out.headers[name] = value; }, write: (t) => { out.html += t; },
+      writePage: () => { throw new Error('the page must be written whole, not inside a NetSuite form'); } } });
+    out.title = (/<title>(.*?)<\/title>/.exec(out.html) || [])[1];
+    return out;
   }
   /** POST: returns the parsed JSON body. */
   function post(bodyText, headers = { 'x-jeb': '1' }) {

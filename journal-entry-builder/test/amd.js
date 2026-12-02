@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 
 const FILE = path.join(__dirname, '..', 'src', 'FileCabinet', 'SuiteScripts', 'JEBuilder', 'jeb_sl.js');
-const N_MODULES = ['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/log', 'N/query', 'N/record', 'N/search', 'N/url', 'N/format'];
+const N_MODULES = ['N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/log', 'N/query', 'N/record', 'N/search', 'N/url', 'N/format'];
 
 /** Returns { suitelet: { onRequest }, lib: { CONFIG, core, lookup, jebPost, jebParse, jebPage, PAGE_HTML } }. */
 function loadSuitelet(stubs = {}) {

@@ -13,9 +13,6 @@ const findings = [];
 const check = (ok, msg) => { findings.push(`${ok ? 'PASS' : 'FAIL'} ${msg}`); };
 
 const URL_ = 'https://netsuite.test/app/site/hosting/scriptlet.nl?script=1&deploy=1';
-const SHELL = (inner) => `<!doctype html><html><head><meta charset="utf-8"><title>JE Builder preview</title>
-<style>body{margin:0;background:#eef1f4;font-family:system-ui} .ns{background:#2f3c48;color:#fff;padding:10px 16px;font-weight:600} .pg{padding:12px 16px}</style></head>
-<body><div class="ns">NetSuite (stand-in header)</div><div class="pg"><h1 style="font-size:20px;margin:4px 0 8px">Journal Entry Builder</h1>${inner}</div></body></html>`;
 
 const GOOD = [
   ['Account', 'Debit', 'Credit', 'Memo', 'Department', 'Profit Center', 'Location', 'Mode', 'Name'],
@@ -41,7 +38,7 @@ const tsv = (t) => t.map((r) => r.join('\t')).join('\r\n') + '\r\n';
   page.on('dialog', (d) => d.accept());
   await page.route('https://netsuite.test/**', async (route) => {
     const req = route.request();
-    if (req.method() === 'GET') return route.fulfill({ contentType: 'text/html', body: SHELL(sl.get().html) });
+    if (req.method() === 'GET') return route.fulfill({ contentType: 'text/html', body: sl.get().html }); // the page exactly as the Suitelet writes it
     const res = sl.post(req.postData() || '', req.headers());
     return route.fulfill({ contentType: 'application/json', body: JSON.stringify(res) });
   });
@@ -58,8 +55,17 @@ const tsv = (t) => t.map((r) => r.join('\t')).join('\r\n') + '\r\n';
   await page.selectOption('#jeb-sub', '2');
   await page.fill('#jeb-date', '2026-11-30');
   await page.dispatchEvent('#jeb-date', 'change');
-  check((await text('#jeb-period-hint')).includes('Nov 2026'), 'Period hint follows the date (Nov 2026)');
+  check((await text('#jeb-date-help')) === 'Posts to Nov 2026.', 'The date shows its posting period (Nov 2026)');
+  check(await page.locator('#jeb-period, #jeb-ref').count() === 0, 'No posting period or JE # fields');
+  check(await page.title() === 'Journal Entry Builder', 'Tab title: Journal Entry Builder');
+  check(await page.evaluate(() => document.querySelector('link[rel=icon]').href.startsWith('data:image/png')), 'Nussbaum wave mark is the tab icon');
+  check(await page.locator('img.logo--light').isVisible(), 'Nussbaum logo shown in the header');
+  const box = await page.locator('#jeb').boundingBox();
+  check(Math.abs(box.x - (1280 - box.x - box.width)) <= 1, 'Content is centered on the page');
   await page.screenshot({ path: path.join(OUT, '1-empty.png'), fullPage: true });
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#jeb-template')]);
+  const tpl = fs.readFileSync(await dl.path(), 'utf8').trim();
+  check(tpl === 'Account,Debit,Credit,Memo,Department,Profit Center,Location,Mode,Service Type,Name', `Template columns: ${tpl}`);
 
   // 1) paste with problems
   await paste(tsv(BAD));
@@ -86,11 +92,17 @@ const tsv = (t) => t.map((r) => r.join('\t')).join('\r\n') + '\r\n';
   check(!(await page.locator('#jeb-post').isDisabled()), 'Post button enabled');
   await page.screenshot({ path: path.join(OUT, '3-ready.png'), fullPage: true });
 
-  // 3) changing the header re-checks (closed period)
-  await page.selectOption('#jeb-period', '101');
+  // 3) a date in a closed period is flagged at once, and the re-check blocks posting
+  await page.fill('#jeb-date', '2026-10-15');
+  await page.dispatchEvent('#jeb-date', 'change');
+  check(await page.getAttribute('#jeb-date', 'aria-invalid') === 'true', 'Date in closed Oct 2026 is flagged');
+  check((await text('#jeb-date-help')).includes('Oct 2026 is closed'), 'Date help says Oct 2026 is closed');
   await page.waitForFunction(() => document.getElementById('jeb-msgs').textContent.includes('closed'));
-  check(await page.locator('#jeb-post').isDisabled(), 'Choosing closed Oct 2026 re-checks and blocks posting');
-  await page.selectOption('#jeb-period', '');
+  check(await page.locator('#jeb-post').isDisabled(), 'Closed period blocks posting');
+  await page.screenshot({ path: path.join(OUT, '3b-closed-date.png'), clip: { x: 0, y: 0, width: 1280, height: 420 } });
+  await page.fill('#jeb-date', '2026-11-30');
+  await page.dispatchEvent('#jeb-date', 'change');
+  check(await page.getAttribute('#jeb-date', 'aria-invalid') === 'false', 'Back to an open date: flag cleared');
   await page.waitForFunction(() => !document.getElementById('jeb-post').disabled);
 
   // 4) post
@@ -120,24 +132,24 @@ const tsv = (t) => t.map((r) => r.join('\t')).join('\r\n') + '\r\n';
   await page.screenshot({ path: path.join(OUT, '6-duplicate.png'), fullPage: true });
 
   // 6) settings: dark mode, remembered across a reload, Escape closes the menu
-  check(await page.getAttribute('#jeb', 'data-theme') === 'light', 'Starts in light mode');
+  check(await page.getAttribute('html', 'data-theme') === 'light', 'Starts in light mode');
   await page.click('#jeb-settings-btn');
   check(await page.locator('#jeb-settings').isVisible(), 'Settings icon opens the menu');
-  await page.screenshot({ path: path.join(OUT, '7-settings.png'), clip: { x: 760, y: 40, width: 520, height: 260 } });
+  await page.screenshot({ path: path.join(OUT, '7-settings.png'), clip: { x: 640, y: 0, width: 640, height: 340 } });
   await page.check('#jeb input[name="jeb-theme"][value="dark"]');
-  check(await page.getAttribute('#jeb', 'data-theme') === 'dark', 'Choosing Dark switches the page to dark');
+  check(await page.getAttribute('html', 'data-theme') === 'dark', 'Choosing Dark switches the page to dark');
   await page.waitForTimeout(400); // let the 220 ms theme fade finish
-  const bg = await page.evaluate(() => getComputedStyle(document.getElementById('jeb')).backgroundColor);
+  const bg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
   check(bg === 'rgb(0, 0, 8)', `Dark ground is Nussbaum rich black (${bg})`);
   await page.keyboard.press('Escape');
   check(!(await page.locator('#jeb-settings').isVisible()), 'Escape closes the menu');
   await page.screenshot({ path: path.join(OUT, '7-dark.png'), fullPage: true });
   await page.reload();
-  check(await page.getAttribute('#jeb', 'data-theme') === 'dark', 'Dark mode is remembered after a reload');
+  check(await page.getAttribute('html', 'data-theme') === 'dark', 'Dark mode is remembered after a reload');
   await page.click('#jeb-settings-btn');
   await page.check('#jeb input[name="jeb-theme"][value="light"]');
   await page.mouse.click(5, 300);
-  check(!(await page.locator('#jeb-settings').isVisible()) && await page.getAttribute('#jeb', 'data-theme') === 'light', 'Back to light; clicking outside closes the menu');
+  check(!(await page.locator('#jeb-settings').isVisible()) && await page.getAttribute('html', 'data-theme') === 'light', 'Back to light; clicking outside closes the menu');
 
   // 7) phone width: no sideways page scroll outside the grid
   await page.setViewportSize({ width: 390, height: 844 });

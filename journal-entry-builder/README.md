@@ -2,7 +2,7 @@
 
 One screen, one pipeline, **one file to upload**. Accountants **paste a range from Excel** or **drop a CSV/XLSX**. Every line then shows in a preview grid with its problems next to it. When every check passes, one click posts **one standard journal entry in USD**, all or nothing, with the source file attached.
 
-> **STATUS (2026-12-02): Phase 1 is built and has only been tested locally.** It passes 37 Node tests, including the real Suitelet run end to end with stand-ins for NetSuite's modules, and a browser preview that drives the real page against the real Suitelet code (33 checks). **It has not run in NetSuite yet.** The SuiteQL column names marked *Unverified* below need a first run in the sandbox.
+> **STATUS (2026-12-02): Phase 1 is built and has only been tested locally.** It passes 37 Node tests, including the real Suitelet run end to end with stand-ins for NetSuite's modules, and a browser preview that drives the real page against the real Suitelet code (42 checks). **It has not run in NetSuite yet.** The SuiteQL column names marked *Unverified* below need a first run in the sandbox.
 
 ```
 Browser (inside NetSuite)                     Suitelet jeb_sl.js (SuiteScript 2.1, runs as the user's own role)
@@ -16,14 +16,14 @@ Browser (inside NetSuite)                     Suitelet jeb_sl.js (SuiteScript 2.
 | Check | Where |
 | --- | --- |
 | Debits = credits, to the cent (integer cents; amounts parsed from text, never floats) | `checkEntry` |
-| Period exists, is not closed or locked; date-from-period by default; warning if the date is outside the chosen period | header |
+| The posting period always follows the date (the monthly period containing it). A date in a closed, locked or missing period is flagged on the date field at once and blocks posting | header |
 | Subsidiary chosen, active, not an elimination subsidiary | header |
 | Account found by **account number** (`6100`, `6100 Fuel`, `6000 Parent : 6100 Child` all work); not inactive, not summary, not statistical (Phase 2), available to the subsidiary (incl. "include children") | line |
 | Department / Profit Center / Location / Mode / Service Type found by **external ID, then full name, then name**; ambiguous or inactive is an error, never a guess | line |
 | Required dimensions by account type (`REQUIRED_DIMENSIONS` in config) | line |
 | AR lines need a customer and AP lines need a vendor in Name. Intercompany (eliminate) accounts need a counterparty | line |
 | Amount problems: both debit and credit, negative, blank, not a number, more than 2 decimals | line |
-| **Duplicate guard:** external ID = `JEB-` + the JE # you typed, or `JEB-` + a SHA-256 of the resolved content (subsidiary, date, period, every line). The same lines can't be posted twice, whether they were pasted or dropped. | entry |
+| **Duplicate guard:** external ID = `JEB-` + a SHA-256 of the resolved content (subsidiary, date, period, every line). The same lines can't be posted twice, whether they were pasted or dropped. | entry |
 
 `post` runs every check again in the same request and posts only if all pass. The page can't skip a check.
 
@@ -42,7 +42,8 @@ Everything NetSuite needs is **one file**, `src/FileCabinet/SuiteScripts/JEBuild
 | `jebParse` | **Browser code:** paste/CSV/TSV parser plus an XLSX reader (zip + `DecompressionStream`), with no library |
 | `jebPage` | **Browser code:** the page logic, including the settings menu (light/dark). No `innerHTML` with data |
 | `PAGE_HTML` | The page markup and styles (Nussbaum design system, scoped to `#jeb`) |
-| Suitelet | `onRequest`. GET returns the page in a NetSuite form (INLINEHTML). POST returns JSON and requires an `X-JEB: 1` header (CSRF guard). The script returns only `onRequest` |
+| `ASSETS` | The official Nussbaum logo (light and reversed) and wave mark, scaled down proportionally and built in, so nothing extra is uploaded |
+| Suitelet | `onRequest`. GET writes a full page of its own (no NetSuite header or menus). POST returns JSON and requires an `X-JEB: 1` header (CSRF guard). The script returns only `onRequest` |
 
 `jebParse` and `jebPage` are ordinary functions in the file. The Suitelet writes their source text into the page with `Function.prototype.toString`, so they stay real, testable code rather than strings. They must not use anything outside themselves.
 
@@ -71,6 +72,8 @@ npm run preview   # needs Playwright; writes preview/out/*.png and findings.txt
 5. **Role permissions** for users: Make Journal Entry (Create), Documents and Files (Create), plus View on Accounts, Accounting Periods, Subsidiaries, Departments, Classes, Locations, the Mode/Service Type segments, Customers and Vendors (for Name lookups).
 6. **First sandbox run, in order:** (a) open the page and confirm the subsidiary and period dropdowns fill; (b) paste the tests' sample lines and click **Check again**. Any *Unverified* column that is wrong surfaces here as a script error in the execution log. (c) Post a small JE and confirm the lines, Mode, memo stamp, external ID and attached file on the record. (d) Paste the same lines again and confirm the duplicate guard blocks them.
 
+**Open it in its own tab:** NetSuite menu links open in the same tab, so add the deployment's URL as a **Shortcut** with **Open in New Window** checked (or Ctrl+click the menu link). The page itself has no NetSuite header or menus.
+
 ## Unverified (check on the first sandbox run)
 
 - SuiteQL columns: `account.eliminate`, `account.includechildren`, the `accountsubsidiarymap` table, `transaction.externalid`, `customer.altname` / `vendor.altname`, `accountingperiod.alllocked`, and the Mode value table `customrecord_cseg_appf_mode`. The Mode **field** `cseg_appf_mode` is validated read-only by the Excel add-in.
@@ -81,9 +84,10 @@ npm run preview   # needs Playwright; writes preview/out/*.png and findings.txt
 
 ## Look and feel (Nussbaum design system)
 
-The page follows the Nussbaum design system for internal tools. Its tokens are copied into `PAGE_HTML` and scoped to `#jeb`, so NetSuite's own styles aren't touched.
+The page follows the Nussbaum design system for internal tools. Its tokens are copied into `PAGE_HTML`.
 
-- **Light and dark.** The settings icon (top right) opens an Appearance menu with Light and Dark, using the design system's light and dark tokens. The choice is remembered in that browser. NetSuite's own header stays light; in dark mode the page becomes a rich-black panel. Light is the default.
+- **Standalone page** like the Reporting Lab: red top rule, the Nussbaum logo and title in a masthead, the wave mark as the browser-tab icon, and one centered column (max 1280px).
+- **Light and dark.** The settings icon (top right) opens an Appearance menu with Light and Dark, using the design system's light and dark tokens. The choice is remembered in that browser. Light is the default.
 
 - Near-monochrome grays. Red is used only for the one primary button (**Post journal entry**), focus rings, the STEP overlines, the ERROR word and the bad value itself, plus the single red **POSTED.** panel after a post.
 - Internal Blue, used sparingly, marks "every check passed", the setup notice and the drag-over state.

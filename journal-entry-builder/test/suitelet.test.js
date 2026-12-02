@@ -25,6 +25,11 @@ test('GET renders the page inside a NetSuite form with boot data and both script
   assert.match(html, /JEBParse/);
   assert.match(html, /id="jeb-drop"/);
   assert.doesNotMatch(html, /<!--JEB:/); // every placeholder filled
+  assert.match(html, /^<!doctype html>/); // a page of its own, no NetSuite frame
+  assert.match(html, /<link rel="icon" type="image\/png" href="data:image\/png;base64,iVBOR/); // wave mark in the tab
+  assert.equal((html.match(/<img class="logo logo--(light|dark)" src="data:image\/png;base64,iVBOR/g) || []).length, 2);
+  assert.doesNotMatch(html, /jeb-period|jeb-ref|Posting period|JE #/); // period follows the date; no JE # field
+  assert.match(html, /id="jeb-date-help"/);
   assert.doesNotMatch(html, /@font-face/); // fonts not uploaded here: fallbacks, no broken URLs
   const boot = JSON.parse(/window\.JEB_BOOT = (\{.*?\});<\/script>/s.exec(html)[1]);
   assert.deepEqual(boot.subsidiaries.map((s) => s.id), ['1', '2', '3']); // elimination subsidiary left out

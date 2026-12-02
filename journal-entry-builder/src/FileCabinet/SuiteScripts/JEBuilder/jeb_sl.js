@@ -1,7 +1,8 @@
 /**
  * Journal Entry Builder: ONE file, uploaded to the File Cabinet as the Suitelet script.
  *
- *   GET   the page (paste / drop -> preview grid -> checks -> post), inside the normal NetSuite frame.
+ *   GET   the page (paste / drop -> preview grid -> checks -> post) as a full page of its own, without NetSuite's
+ *         header and menus. Open it in its own tab (see README: a shortcut set to open in a new window).
  *   POST  JSON { action: 'check' | 'post', header, table, source } -> JSON.
  *         'check' never writes. 'post' re-runs every check in the same request and posts only if all pass.
  *
@@ -22,8 +23,8 @@
  * @NScriptType Suitelet
  * @NModuleScope SameAccount
  */
-define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/log', 'N/query', 'N/record', 'N/search', 'N/url', 'N/format'],
-  function (serverWidget, file, runtime, crypto, encode, log, query, record, search, url, format) {
+define(['N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/log', 'N/query', 'N/record', 'N/search', 'N/url', 'N/format'],
+  function (file, runtime, crypto, encode, log, query, record, search, url, format) {
     'use strict';
 
     // ============================================================== CONFIG
@@ -40,7 +41,7 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
       // Every amount is US dollars: lines are posted in the subsidiary's currency, which is USD for all of ours.
       CURRENCY: 'USD',
 
-      // External IDs stamped on every JE: PREFIX + user JE # (sanitised) or PREFIX + first 32 hex of a content hash.
+      // External ID stamped on every JE: PREFIX + the first 32 hex of a hash of its content (the duplicate guard).
       EXTERNAL_ID_PREFIX: 'JEB-',
 
       MAX_LINES: 1000,
@@ -86,7 +87,6 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
       const MAX_CELL = 1000;
       const MAX_MEMO = 999; // NetSuite memo length (header and line)
       const STAMP_RESERVE = 160; // room kept in the header memo for the "uploaded by" stamp
-      const REFERENCE_RE = /^[A-Za-z0-9._\-\/ ]{1,40}$/;
 
       class BadInput extends Error {}
 
@@ -255,9 +255,7 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
           header: {
             subsidiary: cleanText(h.subsidiary, 20, 'Subsidiary'),
             trandate: cleanText(h.trandate, 10, 'Date'),
-            postingPeriod: cleanText(h.postingPeriod, 20, 'Posting period'),
             memo: cleanText(h.memo, MAX_MEMO - STAMP_RESERVE, 'Memo'),
-            reference: cleanText(h.reference, 40, 'JE #'),
           },
           table: rows,
           source: { kind: ['paste', 'file'].includes(src.kind) ? src.kind : 'paste', name: cleanText(src.name, 120, 'File name') },
@@ -300,28 +298,20 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
         out.header.trandate = trandate;
 
         const periods = resolver.periods();
+        // The posting period always follows the date (the monthly period that contains it; never an adjustment one).
         let period = null;
-        if (input.header.postingPeriod) {
-          period = periods.find((p) => String(p.id) === input.header.postingPeriod) || null;
-          if (!period) issues.push(err(null, 'postingPeriod', 'That posting period was not found.'));
-        } else if (isIsoDate(trandate)) {
+        if (isIsoDate(trandate)) {
           period = periods.find((p) => !p.isadjust && p.startdate <= trandate && trandate <= p.enddate) || null;
-          if (!period) issues.push(err(null, 'postingPeriod', `No accounting period covers ${trandate}.`));
+          if (!period) issues.push(err(null, 'trandate', `No accounting period covers ${trandate}.`));
         }
         if (period) {
           out.header.period = { id: String(period.id), name: period.periodname };
-          if (period.closed) issues.push(err(null, 'postingPeriod', `${period.periodname} is closed.`));
-          else if (period.alllocked) issues.push(err(null, 'postingPeriod', `${period.periodname} is locked for all transactions.`));
-          if (period.isinactive) issues.push(err(null, 'postingPeriod', `${period.periodname} is inactive.`));
-          if (isIsoDate(trandate) && !period.isadjust && (trandate < period.startdate || trandate > period.enddate)) {
-            issues.push(warn(null, 'trandate', `The date ${trandate} is outside ${period.periodname}.`));
-          }
+          if (period.closed) issues.push(err(null, 'trandate', `${period.periodname} is closed. Choose a date in an open period.`));
+          else if (period.alllocked) issues.push(err(null, 'trandate', `${period.periodname} is locked. Choose a date in an open period.`));
+          if (period.isinactive) issues.push(err(null, 'trandate', `${period.periodname} is inactive.`));
         }
 
         out.header.memo = input.header.memo;
-        const reference = input.header.reference;
-        if (reference && !REFERENCE_RE.test(reference)) issues.push(err(null, 'reference', 'JE # may use letters, digits, spaces and . _ - / only (40 max).'));
-        out.header.reference = reference;
 
         // ---- columns and raw lines
         const table = input.table;
@@ -368,15 +358,11 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
         // ---- duplicate guard (only once everything else passes: the ID is built from resolved IDs)
         const anyError = issues.concat(...lines.map((l) => l.issues)).some((x) => x.level === 'error');
         if (!anyError && sub && period) {
-          out.header.externalId = reference
-            ? config.EXTERNAL_ID_PREFIX + reference.replace(/\s+/g, '_').toUpperCase()
-            : config.EXTERNAL_ID_PREFIX + String(ctx.hash(canonical(out.header, lines, config))).slice(0, 32).toUpperCase();
+          out.header.externalId = config.EXTERNAL_ID_PREFIX + String(ctx.hash(canonical(out.header, lines, config))).slice(0, 32).toUpperCase();
           const existing = resolver.findByExternalId(out.header.externalId);
           if (existing) {
             out.header.duplicateOf = existing;
-            issues.push(err(null, 'reference', reference
-              ? `JE # ${reference} was already posted as ${existing.tranid || 'internal ID ' + existing.id}.`
-              : `These exact lines were already posted as ${existing.tranid || 'internal ID ' + existing.id} (same subsidiary, date and lines). If this really is a second entry, give it a JE #.`));
+            issues.push(err(null, 'duplicate', `These exact lines were already posted as ${existing.tranid || 'internal ID ' + existing.id} (same subsidiary, date and lines). If this really is a second entry, add a word to one line memo to tell them apart.`));
           }
         }
         return finish(out, lines);
@@ -957,7 +943,7 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
         try { const t = window.localStorage.getItem(THEME_KEY); return t === 'dark' || t === 'light' ? t : null; } catch (e) { return null; }
       }
       function applyTheme(theme) {
-        $('jeb').setAttribute('data-theme', theme);
+        document.documentElement.setAttribute('data-theme', theme);
         for (const r of document.querySelectorAll('#jeb input[name="jeb-theme"]')) r.checked = r.value === theme;
       }
       function setupSettings() {
@@ -991,15 +977,10 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
         if (BOOT.subsidiaries.length === 1) sub.value = BOOT.subsidiaries[0].id;
 
         $('jeb-date').value = todayIso();
-        const per = $('jeb-period');
-        per.append(el('option', { value: '', text: 'From the date' }));
-        const recent = BOOT.periods.slice().sort((a, b) => (b.start + (b.adjust ? '1' : '0')).localeCompare(a.start + (a.adjust ? '1' : '0')));
-        for (const p of recent) per.append(el('option', { value: p.id, text: p.name + (p.closed ? ' (closed)' : '') }));
-
-        for (const id of ['jeb-sub', 'jeb-date', 'jeb-period', 'jeb-ref', 'jeb-memo']) {
-          $(id).addEventListener(id === 'jeb-ref' || id === 'jeb-memo' ? 'input' : 'change', () => { updatePeriodHint(); scheduleCheck(); });
+        for (const id of ['jeb-sub', 'jeb-date', 'jeb-memo']) {
+          $(id).addEventListener(id === 'jeb-memo' ? 'input' : 'change', () => { updateDateStatus(); scheduleCheck(); });
         }
-        updatePeriodHint();
+        updateDateStatus();
 
         const drop = $('jeb-drop');
         drop.addEventListener('click', (e) => { if (e.target.tagName !== 'A') drop.focus(); });
@@ -1022,12 +1003,19 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
 
       const isTyping = (t) => t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
 
-      function updatePeriodHint() {
-        const hint = $('jeb-period-hint');
-        if ($('jeb-period').value) { hint.textContent = ''; return; }
-        const d = $('jeb-date').value;
-        const p = BOOT.periods.find((x) => !x.adjust && x.start <= d && d <= x.end);
-        hint.textContent = p ? `\u2192 ${p.name}${p.closed ? ' (closed)' : ''}` : d ? 'No period covers this date.' : '';
+      /** The posting period follows the date. A date in a closed (or missing) period is flagged right away. */
+      function updateDateStatus() {
+        const input = $('jeb-date');
+        const help = $('jeb-date-help');
+        const d = input.value;
+        const p = d ? BOOT.periods.find((x) => !x.adjust && x.start <= d && d <= x.end) : null;
+        let bad = '';
+        if (!d) bad = 'Enter the JE date.';
+        else if (!p) bad = 'No accounting period covers this date.';
+        else if (p.closed) bad = `${p.name} is closed. Choose a date in an open period.`;
+        input.setAttribute('aria-invalid', bad ? 'true' : 'false');
+        help.className = bad ? 'help help--error' : 'help';
+        help.textContent = bad || `Posts to ${p.name}.`;
       }
 
       // ---------------------------------------------------------------- input routes
@@ -1095,7 +1083,7 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
       }
 
       function downloadTemplate() {
-        const cols = BOOT.columns.filter((c) => c.enabled !== false).map((c) => c.label);
+        const cols = BOOT.columns.map((c) => c.label); // every column, Service Type included
         const blob = new Blob([cols.join(',') + '\r\n'], { type: 'text/csv' });
         const a = el('a', { href: URL.createObjectURL(blob), download: 'je-builder-template.csv' });
         document.body.append(a);
@@ -1107,8 +1095,7 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
 
       function headerValues() {
         return {
-          subsidiary: $('jeb-sub').value, trandate: $('jeb-date').value, postingPeriod: $('jeb-period').value,
-          memo: $('jeb-memo').value, reference: $('jeb-ref').value,
+          subsidiary: $('jeb-sub').value, trandate: $('jeb-date').value, memo: $('jeb-memo').value,
         };
       }
 
@@ -1249,8 +1236,7 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
         stat('jeb-s-diff', usd(r.totals.difference), r.totals.debitCents === r.totals.creditCents ? '' : 'bad');
         stat('jeb-s-errors', String(r.counts.errors), r.counts.errors ? 'bad' : '');
         stat('jeb-s-warnings', String(r.counts.warnings));
-        const ph = $('jeb-period-hint');
-        if (!$('jeb-period').value && r.header.period) ph.textContent = `\u2192 ${r.header.period.name}`;
+        updateDateStatus();
 
         for (const i of r.issues) msgs.append(el('li', { class: i.level }, [tag(i.level), el('span', { text: i.message })]));
         if (r.ok && !state.posted) msgs.append(el('li', { class: 'ok' }, [tag('ok'), el('span', { text: BOOT.postReady ? 'Every check passed. Review the lines, then post.' : 'Every check passed. Posting is off until setup is finished.' })]));
@@ -1314,19 +1300,35 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
       init();
     }
 
+    // ============================================================== logos
+    // The official Nussbaum files from the design system (Logos group), scaled down proportionally, never redrawn:
+    // the full-color logo for light mode, the reversed logo for dark mode, and the wave mark for the browser tab.
+    const ASSETS = {
+      logoLight: 'data:image/png;base64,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',
+      logoDark: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAeAAAACdCAMAAABbwVsMAAAAkFBMVEUAAADe3t7uMiOlpaVra2v7/Pytra3hXlViYmKampmalZRycnLuRTj+cnL4qqrRcGnUnpqrZ2bYlI3/BgZ3d3ehbWqxZV92EA+m6+waXmEM9/tonp62KSTUhXvHx8c2Njb/r1/ehHghnqRp5ubhkYqyg3zk0c//dRmkNCyySz22ci/PeHX//3+qqlXJg3r//wAeK8zAAAAAMHRSTlMA/f7uEAMK7V6hYpv9AgioYAqWAdNjlgcTFwUaA5+nTQPSDw3RZFsDppQDagIDeAHJ/I7GAAAjTElEQVR42u1dh4Ljtq7lRCCpYknunro7M9uS3U3y/3/3CBaJBZJlj6fkXfHerMe2zAYCOCgkGft/WfhmszlsRKNLfVCFs7n8fyggVqv6cUN9VfPHlYB5iv6zTAurun/DuWCs+b5U5bv6CzrCbg7NI8zs/F8rzb0h7s11s1uu961U5Y8/FlLaP/CvfbvflTfm+Z/NZp60/wrn1rUm1jUsl0jYxR9DZfGH+lY+7ZdMc3Dz98zIH778W2vOvWl247QN6KyefNhpmV2vZkb+wKVuNOc2yLjTaNsXxcrt7osWAPNEfky4XB/Uv3dI3D/OK4qT21LR+LCaRfVHK5sG+Y6vT+fcmJHlXmFsdi/mOf1IohmpC0t5Nu+GfNwuFQdvVvO8fhDmFT8Yux2TzAss0hb95jiNZxJ/FJsIcZVY09RdSKRr2y6X+W63ynerVZ7Dt+W63ctjEFvKUlX89zzB78y9Sjbz5QNBKwTF7W4pbgbw0i3//mv9JEeYWUlqxn7MkPo9cfNPZRMtE+ZFcdwueyRc13XDf6/Uy0oVaJq6sWTj1zBmUS2kemY1O6vfqayU6mX7mDqKuOvS0HZz31GSlO219WmIYewtW4WmZyZ+F/KuNGUWCQAWmrqHekr8gAMYtyb/NURjTeK5vLlwVtCqjMgrjXmD/qzTeE77v26T1dLV++2Wsdnz8aal0dwb8+61+ubHCs5xJtdoEd3mLUlj2e5u2GwyvV153ETCWUtmzYoEo3EsU/mYL2kSr+9YMzPx2xSk5DIk74Ohrs+6QiBqfqwdkFJ/1PVhJUbZu74fIvFCKg6e4fQblIOiUOmTQMqdYq37GjrcJOrNYZiDNwfeDOMvUNr7ZkeRWK75rIjfADur/zy7d4HTrlSyBVXAbBoHuym/5et12/71p3VQ/vln265Z7vI36noIh3Fk1V+EX0x+FTPWeuWipvdmLz3m1eRdBWbt3Wq5fLA+5yR/YyEVnfbfwCrdAXIp/ud7isTLmQSvWmp26ylIKf9RsPmA6ncDVv9+xzSOY6EE7ehiwsT2SZ18eIz0QCemZzX8iqYvcrDshfPyFvNeWZfGsXw4JY1DE1n/mpTV6tPrdcrEi6dytpdej31j8jaK5gLTOLjYnZGjg7F9dGrWqwFtX35NSSxLNidtvY727bHtQivDFepdnOxmf34ah1XjlDK+5ez6G0Hh9e1MjldgX/aPDJCzEssNBhuUSfyyJJ2FbMUtHdtXzfAHmVJYI+25XFT79pBHtiXqXh3nvy5fnIJl2HiJeSH0wioTCi9aNiviS5YGY74+LWoOKxSh60tQ1yMxReENE2krezEbxJfTvrXiYOnE6Q4/ETqNYygFy6Rf/cnatn1odWF/kmZxSGK2HFpe4iExqCXMQeLLoatOSGpvoUDpCA+0wxiNn1/LHLSR69ciAP5RSHsxknUpH67ZfZP2QInu1GBSFG5m4lxEPN859jXJFUjeMo3qKdKxdr0D5iBuzevNZlPX6t+636pwV+7kcG6tFv8EhWu+TCmczzx8EfqWTwuHnY1p9LxsZeqz2DXs2bkoHlcQRxM4wKr+ca///sJ3Qxm2i5aTeHpDQC0p2P1MoBeLZ8c6ci20aXQTq14pn9ZLw7ZN8/cxT6LbMMy/faUBmtw9Uwi5YZyS0jOWflFZsWdrhWrPBjo1HD93rPuwu9YsdiTQ65d/a03lu11LsTE6I4n8gIbdPC1mCl+YvteWBHJ9rWPxoXBW1P32RcvP0+GOcYEJMkOH1sQKDKQUbmak9RL126GrpXEqPcnAxaizJ2t+rkHKH5GNKWNL7q8JM7dmz4lrWs5bH17gnNzJznpRxF61fpj/4TtK5p/iZe4GTN+43ackXpBGEGd3ibmkkNaMpc9ir8bBK7n8smmY2HuBpPabpu4lfEnoEftCOMQkIygMhEEsv/yYQ8RnzDvuWNDU/HqH7/tAkpQ6ffL+cimOXO8qJqKCnHKqJYke+zmN5/TyqODPwohnTJ/pszgUrNK7Oi8akf0XIwpJ0EjuqSzKmsUPLtpZSJ8On61/X3ueRSv9PbuvsReMewa3H/fdQCpaYB3vhVrPFD6t3LOVNFmMTCvILgqsZPPm8XXSKRTcuosxsqIcwcMbFlNYLcPZWDpJJxpmknoninSOyt2NzcB6pXLAhL4ksk/C+9geVvr6MNNtuny29C1Z7+iQS8VKr33yTRr5Vfr1npDSzzJFZDOUnly0+bv4ypkzhBeal+vXZ5J7dhPBaaQwT5cgiyn8dD2fu3QSfTH/2NouUgvnt1FyahHFFF7fHjapEhGxut7PQGuS+q3NBCN6dn6O3d1bbvpK4oJKD6eanyfRQ7mcgdYk94ahr3C2kWzfjHs7CHUXUfgb0YEmsarUmpyF9LHyW0vlhbxmJgTgYsBvDOIj+asQVEOsg9j5Ja/vZ6A1Xho9aUom3mpv0ULm73L8yYHdRCdDlEQ3araPgNb6dg4OHxGOiK+URMzRzpR4MMbhXXhCHJ4TCic8XPPrmIW/sfm0lpHyaOhbGO2G+ZOb91JqnF0/RUHBNOpcJ1BawnzNxxj/ImGVVEbxLNvdu+4dgCh7YyEJNbxi8cYleVP/O1NyiGk0/97wJ9ykjfuO+PsuNx5IaSVYOOEXWS8+amCJfzDA16BhuWihkCaD491L7K2i1DDnsc9S8g9iDa9OY64qi0se+B6AQfjl6f1Z4tEKGE3Xm1NOls5R++ISSy6mcNqpepPHFL77EE7pU/O1s6u4hBKLs9L/8nQCI//Kh1Kz7zOrT50jCNsvL4JmYxD1RD4Te7S+fvkAOOtR8ctJeSYJfa+y0K5gxeB3U10Lco1C2uZPnlyB3/7VhVxKDWtk4G6+q4mWoxSeD+CyXB3YL9wsOZVNRMgebhL9WeQBj2cnTvCKgaJvsUMi3zB+RkD/Ze2PVBt4q9ScJZIB6rvEVqrfV0jX7HYtT0n2DNnTFfAWCKrgQHyL06bxiyJt3ir2FWfaRpwNq4+XWUshhYneJY7Nxf59WbhBN748ZSJpAvsRbsHyUAWfQmC+eX5YKPou5PqLUh5neZ4YDHXthSy84aGQJhI31EQu4qjD+1nweCiNlGt2+H2u/KPYJBLicNIE18qYXOwXWvuuzh1Vfn77R7RHwJ9UKi3wmyTq8G5xpUaL55Kdcg4QD9mDIvBLMA5nO9wXKr9+Od+1wV+G8cYpHMBkSZxWyRFCBEL64b1MpQ37osVzc3O+CeLKp4DAZ6tAtDPkV4knE71Ec70KxqKA1vpmRbDNbhFvOnwPFhYbjLLu7060gjmpgpFPoMdY51uhQtNXvCSwwFm0wC4Z0/nN+dMRh9YmQdLv5LG8WcvFPycH0GkVfHUlOgKL2M1xioBC+u5fprQiFXzhBEdVeyikN3U6RWViDL914FCfZILqd3N6uIOkr0fHCGafIJ/QTSAHzsU4BUSXoYUOF54635exWJMJPPtISPM3Dhw2+uSD9vp0RQc0xvIlcYxx+EkMrOj746UUeDWMpatv7oLjxwkVBPdMpxq1X/frB30y29vuZmn0yQdy/Txhs7KY5MeKsNR5bg5gK4m7jeoXs9jruDl6INi0f9myb/crcvd/6S58YbcCr8h8w2O0+AHPxdVuosOUtTAJY3mckmAsPrVfd4q+zy/2+7wI403Vb8cfUYqG3fNaHzh/W8qv/K1k9ErvvlysJw1bAe08HM8Qxup13blujpq1GBn8zV5M4DwEf5efWV678mMz7Gl2Jzfh2eR3b+XNUrYRHms9Lcb6G9dCcsLMAH07SsZuDhyiX/oJCD5s2PLr0hKDQ7f8hKAnkIvutAYePpO0rzomXL0kIfqqsK5o5ZN95+mH8ScNt7UKP9VXdD15Fd8H3hCFkfT2ZkqMVXWlVZgnIHDEHhkhi3mkgqdKaCaM+k0vQEm3eyVHcXikS0JJgo+IV05Iskukt3BqAHwM3VymTTx3SE5TIw3urZM8nN5I/m5TNAWUm+EoB9tLMeywRV5gJsaV+q8oISaxWQGi+ISPqGeKIg9HlGAswGfVk5/KeOT4DsquKlVXBdH0TJA+ySfgOojdy219+GFeFKYn+eXZFy+HaTHRqZySXqx4/btEVm/GTJAydVYqTkwwFuE5DFdK9lkNv270HJRFpOUx5QdCmpQxECg6qJC4OcKHA7cHUFWpysAjMWERpHZYmuHgV2tyhlSNRVjZpU0jfTGMPiFuClJ53svF+joG2pEJAimMpjAWYbYQmtrMAW2CeX5QxY8Dz9iKo/ajp6uewsCGTALXII3IQyXwSX8YrmHIYi+QeiaPF+4F4R8CKrMNZJqZ+YM9t5JIl4kGXLDUZZUsb3qSBEvGqqY0P4bghmniVk7kR0tBPzjtJ5IpDzoEQxYB6esOxQnRf6LfF/OS13giq7QJio8T/ZhoKCebmEWczUYF9iOBzKlJIjT1CO261Q4JbyTzFa2c4fzAQZeN1yAZ+EyUgIg+qajqsiNpMOcjZzzrXm/O07s/jvPvbc1u/9EH2DTH3LzAspg3U8qRGXgi1tQChi3sjnowzOJuhXE2Wk0/reP07XzrBHxI7bBjdUX2xiW9bPBookb29Gwxid251Gcxr46GkkKeM4A1CSWRZlMSkDhCX70wgH0efQbrFuNrwGhhnAkO40/ZjhJOuWMYa3p5qRbeIBa+Xktpj9+tN1O09R1ayqU+DYwoEQ5MwgqxCowTpDog+imUfRFbZGWel1E4UkRroCjzMpxYTeCEmWIxXRhMmyXtFVcJ4ajAZ+rr5uxYmwMfvojA+n63RnPvAq8z3kxwlkHNxFdtKfNJbt6QXVICa6ySk67p2PyIlgGWKHWPTKdPBUGR2jwhmPqUrgNrshSRjzOVMxTQFEmETbdZpJZcbAC8gIP13YzcXiIk27tp6eO1cXSxmwFLKlnR4chwAhKBTEZnIZV9kdgTeAh//EzkOAMQXCRcHqvSZKl80jwXdxMrCx7jMYEz0tDOEWXkUeSU8OmW6bo+m8BcH93Y2DNTZZtP25tXm1MCUZjDUOwwGnA4TwL5NbaJOI2xRleKSx44Ji5irAZJuLrQ5g5niQkUrkztsFQqPiQwkG6ORAnxRBxgm9Fj9kNevDjSBfpu5Otl68irmPHnBDSOLjfc39rCMLenbt5AlRaJwQAD0dlE9oV+LeNBZJERliK6mJuSlOzOnC1CDiZzEpLKprg5rhJxYIVUpCsARDpuvZDFanqkmJtrM4Wj7h8mJ3aiHMBj3UbDTDxZ0Xx85kwoiXRzfIom+FPiG4q4U4T0/s5JOzXlG0YTOBgIJ3xgGWH1C9rXzdnVMWMqG8hmspz3oznKghswNzNytnPUXSz0pX5TApGwQVeI3jE30pRILHwRz0nC44nZJCiMRfGAYihvC2gRTWxmZW8ZPCM4OYOJoAnbz91TRQwfCHdqwtYwxOhXx73YuDiWbaMv7dpw3gzwYlP/NFwumv7SXIWcV9PCRni9tb5IG7E2n57NBji2PN6BFi1vwnNJJn1kEahNwsA80a60AqNSovmRPFpEWELwVD5lKRMmWF5wag1DvIYEbTzUrMVbnpaiM215szrACsthxVnjTNtbsfzl3eAl5T9cn4M/UTpjmAnFeTM9m+0qpRRqlGh58+OhpCtI8kQwgKRIzL3CEltEt8+DZxITxsXpEo8b8yomF0cZI3JS3GdsAGuL1MCgFrY7yFSRrl1/4zfEWQa3Nzflbh1eVC/x2pmJ+6ZXzJy4KR+OZquSxIqQbpWEH6aEklI3VsEiLoYklyQrEwkFpGciWYYu2sBt+kCe56UqxSgiL52bI0tUcJZGTWPrkJPdEzUTC+/SJ/X/v/br5eGwWikmPizX+z3DTxfR/caY8DUNm4G2lheGfX8ffZaQdKOurUlANEuwWUdiPp4NpkksxtN1KHjc5w1grH8gxSy2foQFx5AI8uPadjBGWrNfMr0rVf+zsH8mt/aVd2zqmTQYiCifdJSYH1fXFKjkEXyJdQzp7EtXCh1FKMAnH+3RL4N8D3rntyCMMPwnL0bdxAM4OAWaOYm1s+MLGw/PaE+61Lhd44DrvycaVfb+A/mUs0kp0ilCjYFm7MUjhDHp4uVsNIo/ltBZ9quA9kyQWWJ8IG8gIMkU+ABiQjh00HjY3MnpN8+b+2XYxEsM8A4oYc/qvZ50Nn5q4cfSL0t2BZEmIr1SSOqhEO63xNABoP4UH047xGKgIGidkEYLJ2WikLkphP2Y6Cutghs5kbjtDql7qKf6vg7uciB9CtVEV0hGuJJC/FImoaQJOU3cONKyq6PpOvlghs1ISjZQHvNj8T0Y2MOWrthJWNtirBiC1ulZ8YRcVqDKeLIn+7wwfdbcw2jycqYp7IEdA8GijEMGE/RTR/WBSc8CHs7Ggrf0zvOUm47T9yqBDzAIH6hwaOw0EUPd48s93l1M3Im50DfTtw92B0zdTM7+QNv5zoA3+e1m8uY7QfqkovWb+NfLKfE2p0DpHKmst5fUk1U2nK7DBjBW6KgUdHw+G4UPQ1GSiRiLD3th8ILq1XK5f5Kyc0GqP/e79dKliNf139PDTqt7feG9ucvr7oTtwaSuiYFhNo6xYNhYtblg2Qj1LGAuhtJ1CGVLYawk6aMQZ7o5DMYqqLw8IH3ORI2Nk5+3dIivbk7ZtQYYSPy+tlHi8qRDxngSICA8d4lDYVJOk5/sT5EYghNeovzi4wkYR/2i2rGV4DM6E2U8lERj7QELq1vYHOo6JuOmfmxOzcnTlZT28gNZ3p56iBy1JQWGCTzVzRFv8khJHCSn6RWfCuoyEb0wEAVMoreCAxUrnAIfOD0tZDjyRYcPTWBAjDbdLR15lWl0f1K0GWgTBELvcxwuptX22OYliouzeGsSIaiHtCYx2YkbbVIoiXQmiylrmAReF96Y/ltfYG5zPBZyf/rdJQPrjw/t+CcmyWXGxwEJzLzpihXCV3HGXVe4jkKkSfJpuJreDBfhfg5DzpDjojdP3By5DWQwEmWctStvCvP+xAQtd9+9Ii8/49Y/GmMlaUYRTvl01ONO7d9NcuA51R9I82ppaBYlhpQUH/E0QjzJzSEoVx1MCCVdbFsDN1vM19Ld+of3hv0+58pOGuOHwfQxjDVoDeZFX0hvtSJwlTwTg+GYvSq32zFOIiKiAHFlwKZE8Y2b46hHg84IEpc54xgv+Lvlv1ygWOpb/848Qo6GPWLMP0FlzKaw83hivDjuuv8U/6Ycwju0KVWMhpJgQMrChDU8tt3uZRsKDfLe+Uke1+deLJUki/bGKw2jPw1hrHSlEA8JKIZ93EOzHSoLQTVXRu8Fg6F0wqADQOX45UPpOpNCSS9TwaDdls/6gJfOp/nteqpbckIoidOJWqOhJKCCjuEUCWq5F1T0PM2TZmk8KMWGjBMETt1RpC1HuTmmhJIGNkScWf6t65/4+lz2CVo6C+DL+eQdP/xqGGNdUeZ+dnzGIcY83ymwFtu34irl4JRvcoqDw04lGOtqSLtwOi8vT5mB4vV6tdqciqhswAEzZ6UXbdpjss/L7ssePvxqwM0RsxRw/F+cuBzZO8LsMYhNxpDAoCtKJHQZpQsIHu9kwWkNIjq5SKsiQkmYw4knw1RXo+k69OkFo2Ym29w3KzhOGA6rRxsI5mL54CdoYaD4DvHWy85/HMH42VDKiyCCepC4mSsi8hflh4cEzoln0hO8snTTis61rQgXSnbERUPtgDFujuPbD4eS9fBo4vXuxqHh+/umORBR3UPT3Ne87txVyLnBYZly37CXX3Y/5LhjQ0ejaTcHjz7LeZwlU7BkGSimKpMdPN+TisJnSmJjcJY0p92ZVdxcTjrFvkcaJ32OcnMABQ4G/Hd4oqVOmd2FhwbV9WbDDnW4F/SLyHVgUcY5PN/vpid5jKrgcgjjDx3xr3rNj0Vd9ejhWGiWH91gnemdN8cay9CxenyvNklgOidgyvbDoXMfNszeD6Cp3O53uyWwm+vnfmafr/kNu/m+3K1bJG2cgbew6dTNJQ5JHAkQ0DBa7/wWEyaJHdn5TWxpI21uOL7zO9cHRdBVFTGjH9+zz6Yd8TB07sOG3UTZsJibrsqff+7bfav+lTpCLIlkgJ66l7tRZtCPSk6ZdnPQpMvGc5qo3JmhjC2/sQjZDOXRDXSqzEMf3ITlkhGhJDGYrpNirORg+D9OSL9bI6xiPy52Y89gNttQtqMeFkm6FOOMsXAGdiOIGJOoKRTIBw9fIXmzCH5s1gvRqXw8XWdgc/vgXrT1OQRGpf39+rQcnpMxFkQE/kQnYXBilnLq+KTBo3OK/oTTIY7K9PaveJmkVOykDrGeVDOfIqEKxBkeeR75umGCq27QzVGflBJtOVeudxrQ3zcbdskyeo8KxagltQNLZ7gGU/Ld7QSms6LBz7fLs7GEyojHoz00/uVNnNgIFUy/O0EpWnbRtg0iw2CEGRIzUyEULk+gLYrltrzDvJ77+jWu2i3CbZrRhqCh20hD0mGSM6+Ie0H1kRbRrBfRziORPnNV9FtXFIG9eiv0WGVBwyIcTfxd9OOk7/rESX8SMn0gSBXtcDX7mv3HOqASTQ/edSkX09hW/vWw4gZe16uPdam4OZVTl/RUUe8xzciidAHB0og1iKtiUFbRMyO71fGUUXwSWLrV1DZVspFOhY+9wone5Y61LdPGrez3IS0WZmeS+vypbXdLvRdJ+7zYB7vlmUUU4CMRUEjP+U1GI6acBUzWGBNnWqdA+K7CV5oUvZFVoYh/9liUcbTfqf8vlzrRhbsEvHpVc/ZRi8u1OTZFIISfuXP0maNTDiOVTaxkclvnBXQfV0fOLqvv6+ZD8u1cTmBnzjerBu8H+KFvCfj5WNePqwOGVPg8O3OZy1zmMpe3Naw+Unfg43YGYIZfc/lwDDxz8HTp9t9jYPT9VYx/nAnNs+2HcSckc7NVnfvPGVKdG/tjELi48P3Sl5sbPP4+q/5jTKxd8h9I8vAPtN700Z0Q3AmU5+8/V941YlynAIANf3c3N5oDung/iO6H9lH/HCX3L5AtRO0CC37Pvb/sb4KDDCFwX3NMzcX1NraN1wzJPdDX3/2rrygMn7ILmXn3IHrt0gEZ7IzQc8Nt53s6c6+euG7OXiVGkoKA4O4+3m0HCr605zprqQOcBY/4VXaXHvkvfLzd8JHwW0F9aNcWdOvtyAhhHBNx6mEO/pvBfrNuuqqsP3tzCAHGNYihebwYifM8h743kJuL/CD3RQ10z2iRqD37+MN4EPZSQFNlN5TP/a+Tdrn/++AvbUOCEN5C87qKU4Nvimx0DxEEnfduMeyWInyOnwqbMkOFbq31/fZXpp42py5Af+DagW6FALhnuxqwCyDg9ShcuQi6zu3IPtt3uX3V5+pk5t3W7OSyKrj/oYKKlTtBJ6vUE0WQUWAf3JLtZtAJWS38t50ayBGR5nRF+PBn0wqMqWBd0WevefMwgt2tMQfAjfZzlyLgDW7L7Ij1SIF7B2Tnwfl+dro+YwV6GnOdR6ClS2VFDNhW+xpAJGO8OKzf4tWbeYVjEabpqlQzV9lXTOfQuSCFvmyUdWoG9Gf44RazKipzJ1ZlR5Xluk69ILwWel3E9XrBT3G1mHnl+GjWdctmcBSlGb3+tsKfmEyrXH9XOKIMQmyv88JhIMCFqJUNtrgFQ083RDzvzQ3O/kg1XJksmVJ/gx/1cSTz+9LkzJi5UfVuK0vg3HAEmOWFb10NmDaIj+J1p69CYZ3Ooqs1iqyyE5x1r1uNUi1fGXobNeMSXTRJC5shpPmOOW7Z6geDFsBrN2fuF2rdCwy85bZdSwhm5QPLXEWf7U9Qetvv8syX0MDCsH/fedO1yhDADKVvoFtZzA2xa6ofT3W11Z9UsTkk7HO6+sKuiLyDK5gdZFYV2sRhDQz6Mb6COWUHijvJzIhRneF9Y/aV6x4ZWuKFFWqVWqtEyzRzCDv23tBc6F4akivdwyst4bwW+tsr9afc1FnZ2bKr2WxbzCo7FVyYJRVVpKWduWvPSz+DCKuB7TxmA1haVVpCm/Vs5hphunnKDtHQS73DVVTahoXQLeougW627NGj/dT+0K5pZHC3jvQGi7zrQleDGyO3yPXiBK7c8nfjNxl2bjm5eXZ3BNo1B8yKOCOyOu7UwtvyuUWUQQvQgWL7qZNapgWjCN38c/MQ+Oumrwh/wiFiJasgc//gTPOWBwMUFpiZ/poqK32noqaobgqY+5GRFULjJT1QHjZrPtWo02oAOwPCPa4FVL9qwc1maVgKXtGYd+KiUxZgQUUObnb6mc0d75rxaXxo+VUzQDcCv/KwBX/Ji84xwAxkwX+zjNu/uF1m/SKIumoZ1RMMHHqg5K1gd3nI515NmLTMIvOgA3Trwa1v6Bda1SPDxGPl7MbueVyBvJscDvb7qlu1fQ12IqxIg9eQ0H7uqKEBRK+ZPw3MqBVHLTNJTK9RO4IiyDzNgxa4L6E9EdKvnG5JCTeH0FHU7+rWuHzBXzfQA3vwVxLYrGFHn246bS+4wxD9iPNA0GytlcFZmmvrEdvBE7f4bOtmAXDL12FSL/Psh9dwcSAk7I7FAT1OrldkoaFIodOInWln5VqnrLmHSvSadXzX1Vnp33gH7/AelDAnmSqNnsteWEMvsZk1aQxtvIriOe0lf2RxdDTUKdGOXzoVDAwiCmX96jVYG8CuLqEXRnSMkO+edDTEaTN2rdHeva4Sxvjoh2HHyP1hXBhDU07d/tUxq7lCruddX8QyywtWolrQ7AVTUtusCFSwIbCZAGP+bnFaO9Wg2y2CJe5wAY/Qp+UMzmKvag/mes70dY+33mKAoElVZT7pw9GU5tNu7FYFu8kxBPZgSjARxSuqYL2sbcapENCp4ODVLQKASAWzXssghXKLWDTgwArRPRO0AKkKhtyAqvKqtNOiKgILOjPnPdHtKpkcd5W7TkHgPqkiENmDrdy9y6zMDHSPhwgCgMCcWyc3ixA7AH2abydERM+k0KtkswIKJwwqMz26BuCdFnotAhdZLsCssaw3Et1rbkXy1sQdtlbFKnGjwO5n6OwZvTuksl3EH4EPjUoB/a87dtKbyi0rI4ErG0fdZrmTiw7xuiVVgu3qlmmmSatNmcs6Hswflj4OSvWCOfNrM944u8S2Bpwxq4Aqrau58I16XJQF10eNdFZwsI51wLqfW7+GAGZc3lVpFVOHjw3U4NavYOL6rPNo5D3U7WSX8QiAdXY5X4cTzpmTecy3tXzwburUM6C1ODe+JW1zdP4f51jxftK1kmdRPN2/QR2izndiPuuMJKeCvadE2JTj4srY+1k/AME8B6R9pOwQDOP9LHXGW1DDthtGh/JeI3qZu2likQrusS368ozsE0422impzIwY+1N7G/VXFpZYgJQ7yck9oeY+LZys0LWbldJPBe/5oPK6ylHIbpVdWqS77OLxOTVjO19pqa6rLj3B7J5yyj/v3CDWY1Z5b1QN9jyK7vcVg9xt1OvUF7glqo2V7jNTg2oRjyLJYqv64jK6Nyw81euErTFZOuODO8sO8n6Xn96R/9n95d1WqVcJ9C1EDkT/U+NvtGS1Y95edb4H54nufiJcK9XYzGgN0HfeOaYVGXXVvgr2Aid69YQj7qMx7k0RRPWrrjOeQwd68onONu9ryKDrgs77eK2chbzcbovyc5d8gPOgX0G/GnmdF9uqNF/muTV21GfbIg88U66H5iuno0wLce/1M6pd3oXmrFmb53buzB+uW1FF+HGJXarycRVU6ZbKvmuF+hVWzV2uhX2qUpWD37uqdDey6XYtnM7LyryBcBaxM2bCwIVQ9VzZOej+4ridspuevLKBsTx/tXwXdiTanHU3HnEqTC6YxVp5ElcHsiU24dMJXZ72Q7rzk5/iyRQF+SYnjSKZ6bfK48GDlKw6sS/9W+d8xZ3uAvxAOcZ+uicN+uyxDX7VmxHgteCtkP7nfrWm0Tg2b3saVKTtDBjLmBVJ53VnRBeBB+gjV7rPQPZOD0B4bwilb/Y2QpizkA4lrkHAYNrHG1G/dwZMzzT7ONmBEzrvA9v/wYInZRyNYnHwjIYPReAJndcn9VT/w7t7txN4M/+oqb/bSYJl+5GyvOfyP1v+D81+oye+ppZhAAAAAElFTkSuQmCC',
+      favicon: 'data:image/png;base64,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',
+    };
+
     // ============================================================== PAGE_HTML
-    const PAGE_HTML = `<!-- JE Builder page, Nussbaum design system (internal: Internal Blue allowed sparingly). Rendered by jeb_sl.js
-     inside a NetSuite form (INLINEHTML); every style is scoped to #jeb so NetSuite's own CSS is untouched.
-     Univers LT Pro loads from the File Cabinet when the fonts are uploaded (see README); otherwise the fallbacks. -->
+    const PAGE_HTML = `<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Journal Entry Builder</title>
+<link rel="icon" type="image/png" href="${ASSETS.favicon}">
+<!-- Nussbaum design system (internal: Internal Blue allowed sparingly). Univers LT Pro loads from the module
+     folder when the fonts are uploaded; otherwise the fallbacks. -->
+<script>try { if (window.localStorage.getItem('jeb.theme') === 'dark') document.documentElement.setAttribute('data-theme', 'dark'); } catch (e) {}</script>
 <!--JEB:FONTS-->
 <style>
-  #jeb {
+  :root {
     --nb-white:#ffffff; --nb-black:#000008; --nb-red:#ee3124; --nb-red-hover:#c8271c; --nb-red-press:#a51e14;
     --nb-gray-5:#e9e9ea; --nb-gray-10:#d8d9db; --nb-gray-20:#bbbfc1; --nb-gray-50:#6f767a; --nb-gray-70:#474f53; --nb-gray-90:#1b2428;
     --nb-gray-30:#a0a4a8; --nb-gray-40:#878d90; --nb-gray-80:#323a3e;
     --nb-blue:#1e5a78; --nb-blue-50:#8eacbb; --nb-blue-10:#e3ebee;
     /* theme roles (light): --err is red text that stays AA on this theme's grounds */
-    --ground:transparent; --err:var(--nb-red-hover); --info-bg:var(--nb-blue-10); --info-fg:var(--nb-blue); --ok-fg:var(--nb-blue);
+    --ground:var(--nb-white); --err:var(--nb-red-hover); --info-bg:var(--nb-blue-10); --info-fg:var(--nb-blue); --ok-fg:var(--nb-blue);
     color-scheme:light;
     --bg-1:var(--nb-white); --bg-2:var(--nb-gray-5); --bg-3:var(--nb-gray-10); --bg-accent:var(--nb-red);
     --fg-1:var(--nb-gray-90); --fg-2:var(--nb-gray-70); --fg-3:var(--nb-gray-50); --fg-inverse:var(--nb-white); --fg-accent:var(--nb-red);
@@ -1335,19 +1337,21 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
     --font-display:"Univers LT Pro Cond", "Arial Narrow", sans-serif; --font-body:"Univers LT Pro", "Helvetica Neue", Arial, sans-serif;
     --space-1:4px; --space-2:8px; --space-3:12px; --space-4:16px; --space-5:24px; --space-6:32px; --space-7:48px; --space-8:64px;
     --radius-1:2px; --radius-2:4px; --ease:cubic-bezier(0,0,.2,1);
-    color:var(--fg-1); background:var(--ground); font-family:var(--font-body); font-weight:400; font-size:16px; line-height:1.6;
-    max-width:1440px; margin:var(--space-2) 0 var(--space-7);
   }
-  /* Dark theme (Nussbaum dark tokens). NetSuite's own header stays light; this page becomes a black panel. */
-  #jeb[data-theme="dark"] {
+  /* Dark theme (Nussbaum dark tokens) */
+  :root[data-theme="dark"] {
     color-scheme:dark;
     --ground:var(--nb-black); --err:var(--nb-red); --info-bg:var(--nb-blue); --info-fg:var(--nb-white); --ok-fg:var(--nb-blue-50);
     --bg-1:var(--nb-black); --bg-2:var(--nb-gray-90); --bg-3:var(--nb-gray-80);
     --fg-1:var(--nb-white); --fg-2:var(--nb-gray-10); --fg-3:var(--nb-gray-30);
     --border-subtle:var(--nb-gray-70); --border-control:var(--nb-gray-40); --border-strong:var(--nb-white);
-    padding:var(--space-4); border-radius:var(--radius-2);
   }
-  #jeb, #jeb .card, #jeb input, #jeb select, #jeb th, #jeb td { transition:background-color 220ms var(--ease), color 220ms var(--ease), border-color 220ms var(--ease); }
+  html, body { margin:0; background:var(--ground); }
+  body { border-top:4px solid var(--nb-red); min-height:100vh; }
+  /* everything sits in one centered column */
+  #jeb { max-width:1280px; margin:0 auto; padding:0 var(--space-5) var(--space-8);
+    color:var(--fg-1); font-family:var(--font-body); font-weight:400; font-size:16px; line-height:1.6; }
+  body, #jeb .card, #jeb input, #jeb select, #jeb th, #jeb td { transition:background-color 220ms var(--ease), color 220ms var(--ease), border-color 220ms var(--ease); }
   #jeb *, #jeb *::before, #jeb *::after { box-sizing:border-box; }
   #jeb [hidden] { display:none !important; }
   #jeb .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
@@ -1454,14 +1458,22 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
   #jeb tfoot td { font-family:var(--font-display); font-weight:700; font-size:16px; color:var(--fg-1); background:var(--bg-2); border-top:2px solid var(--border-strong); }
   #jeb .empty { padding:var(--space-6); color:var(--fg-3); }
 
-  /* top bar: USD note on the left, settings on the right */
-  #jeb .top { display:flex; align-items:center; justify-content:space-between; gap:var(--space-4); margin-bottom:var(--space-3); position:relative; }
-  #jeb .top .note { font-size:13px; color:var(--fg-3); }
+  /* masthead: logo, title, settings (like the Reporting Lab) */
+  #jeb .masthead { display:flex; align-items:center; gap:var(--space-6); padding:var(--space-6) 0; position:relative; }
+  #jeb .logo { height:60px; width:auto; display:block; }
+  #jeb .logo--dark { display:none; }
+  :root[data-theme="dark"] #jeb .logo--light { display:none; }
+  :root[data-theme="dark"] #jeb .logo--dark { display:block; }
+  #jeb .titles { flex:1; min-width:0; }
+  #jeb .apptitle { font-family:var(--font-display); font-weight:700; text-transform:uppercase; font-size:40px; line-height:1.02; margin:0; color:var(--fg-1); }
+  #jeb .subtitle { margin:var(--space-1) 0 0; color:var(--fg-2); font-size:15px; }
+  #jeb input[aria-invalid="true"] { border:2px solid var(--err); }
+  #jeb .help--error { color:var(--err); font-weight:700; }
   #jeb .iconbtn { display:inline-flex; align-items:center; justify-content:center; width:44px; height:44px; padding:0; border:1px solid var(--border-control); border-radius:var(--radius-1);
     background:var(--bg-1); color:var(--fg-2); cursor:pointer; transition:background-color 150ms var(--ease), color 150ms var(--ease); }
   #jeb .iconbtn:hover, #jeb .iconbtn[aria-expanded="true"] { background:var(--bg-3); color:var(--fg-1); }
   #jeb .iconbtn svg, #jeb .menu svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round; }
-  #jeb .menu { position:absolute; right:0; top:calc(100% + var(--space-2)); z-index:20; min-width:220px; background:var(--bg-1); border:1px solid var(--border-subtle);
+  #jeb .menu { position:absolute; right:0; top:calc(100% - var(--space-4)); z-index:20; min-width:220px; background:var(--bg-1); border:1px solid var(--border-subtle);
     border-radius:var(--radius-2); box-shadow:0 4px 12px rgba(0,0,8,.08); padding:var(--space-3); }
   #jeb .menu fieldset { border:0; margin:0; padding:0; }
   #jeb .menu legend { padding:0; margin-bottom:var(--space-2); }
@@ -1470,16 +1482,29 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
   #jeb .menu input[type="radio"] { width:16px; height:16px; min-height:0; margin:0; accent-color:var(--nb-red); }
   #jeb .menu .opt-label { flex:1; }
 
+  @media (max-width: 760px) {
+    #jeb .masthead { flex-wrap:wrap; gap:var(--space-4); }
+    #jeb .logo { height:44px; }
+    #jeb .apptitle { font-size:28px; }
+    #jeb .titles { order:3; flex-basis:100%; }
+  }
   @media (max-width: 640px) {
     #jeb .card { padding:var(--space-4); }
     #jeb .fields .wide { grid-column:auto; }
     #jeb .panel .headline { font-size:28px; }
   }
 </style>
+</head>
+<body>
 
-<div id="jeb" data-theme="light">
-  <div class="top">
-    <span class="note">All amounts are in US dollars (USD).</span>
+<div id="jeb">
+  <header class="masthead">
+    <img class="logo logo--light" src="${ASSETS.logoLight}" alt="Nussbaum" height="60">
+    <img class="logo logo--dark" src="${ASSETS.logoDark}" alt="Nussbaum" height="60">
+    <div class="titles">
+      <h1 class="apptitle">Journal Entry Builder</h1>
+      <p class="subtitle">Paste, check and post journal entries. All amounts are in US dollars (USD).</p>
+    </div>
     <button type="button" class="iconbtn" id="jeb-settings-btn" aria-haspopup="true" aria-expanded="false" aria-controls="jeb-settings" title="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg><span class="sr">Settings</span></button>
     <div class="menu" id="jeb-settings" hidden>
       <fieldset>
@@ -1488,7 +1513,7 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
         <label><input type="radio" name="jeb-theme" value="dark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg><span class="opt-label">Dark</span></label>
       </fieldset>
     </div>
-  </div>
+  </header>
   <div id="jeb-notready" class="info" hidden>Posting is off until the module folder is set up. You can still check entries.</div>
 
   <section class="card" aria-labelledby="jeb-h-header">
@@ -1496,9 +1521,7 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
     <h2 class="headline" id="jeb-h-header">Entry</h2>
     <div class="fields">
       <div class="field"><label class="label" for="jeb-sub">Subsidiary</label><select id="jeb-sub"></select></div>
-      <div class="field"><label class="label" for="jeb-date">Date</label><input id="jeb-date" type="date"></div>
-      <div class="field"><label class="label" for="jeb-period">Posting period</label><select id="jeb-period"></select><div class="help" id="jeb-period-hint"></div></div>
-      <div class="field"><label class="label" for="jeb-ref">JE # <span class="opt">(optional)</span></label><input id="jeb-ref" maxlength="40" placeholder="e.g. ACCR-2026-11-03"><div class="help">We block a second post with the same JE #.</div></div>
+      <div class="field"><label class="label" for="jeb-date">Date</label><input id="jeb-date" type="date" aria-describedby="jeb-date-help"><div class="help" id="jeb-date-help" aria-live="polite"></div></div>
       <div class="field wide"><label class="label" for="jeb-memo">Memo <span class="opt">(optional)</span></label><input id="jeb-memo" maxlength="800"></div>
     </div>
   </section>
@@ -1545,6 +1568,8 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
 
 <!--JEB:BOOT-->
 <!--JEB:SCRIPTS-->
+</body>
+</html>
 `;
 
     // ============================================================== Suitelet
@@ -1628,9 +1653,9 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
       // The browser code lives in this file as real functions; their source text is copied into the page.
       const scripts = [`window.JEBParse = (${jebParse.toString()})();`, `(${jebPage.toString()})();`];
       const html = core.renderPage(PAGE_HTML, scripts, boot, fontFaces(mod.id));
-      const form = serverWidget.createForm({ title: 'Journal Entry Builder' });
-      form.addField({ id: 'custpage_jeb', type: serverWidget.FieldType.INLINEHTML, label: ' ' }).defaultValue = html;
-      context.response.writePage(form);
+      // A whole page of its own: no NetSuite header or menus around it.
+      context.response.setHeader({ name: 'Content-Type', value: 'text/html; charset=utf-8' });
+      context.response.write(html);
     }
 
     function api(context) {

@@ -71,11 +71,13 @@ test('duplicate guard: an external ID that already exists blocks posting', () =>
   const { result } = run(GOOD, {}, { posted: { [id]: { id: '9001', tranid: 'JE1234' } } });
   assert.equal(result.ok, false);
   assert.match(errorsOf(result).join(), /already posted as JE1234/);
-  const ref = run(GOOD, { reference: 'accr 2026-11' }).result;
-  assert.equal(ref.header.externalId, 'JEB-ACCR_2026-11');
-  const dupRef = run(GOOD, { reference: 'accr 2026-11' }, { posted: { 'JEB-ACCR_2026-11': { id: '1', tranid: 'JE7' } } }).result;
-  assert.match(errorsOf(dupRef).join(), /JE # accr 2026-11 was already posted as JE7/);
-  assert.match(errorsOf(run(GOOD, { reference: 'bad<ref>' }).result).join(), /JE # may use/);
+  // a different header memo is still the same entry; a different line memo is not
+  assert.equal(run(GOOD, { memo: 'other words' }).result.header.externalId, id);
+  const t = GOOD.map((r) => r.slice());
+  t[1][3] = 'Nov fuel accrual (2nd)';
+  assert.notEqual(run(t).result.header.externalId, id);
+  // a JE # or posting period sent by an old page is ignored
+  assert.equal(run(GOOD, { reference: 'X', postingPeriod: '101' }).result.header.externalId, id);
 });
 
 test('out of balance is an error with the difference', () => {
@@ -88,14 +90,15 @@ test('out of balance is an error with the difference', () => {
   assert.equal(result.header.externalId, undefined);
 });
 
-test('periods: derived from the date, closed blocked, explicit choice honoured, date outside warned', () => {
-  assert.match(errorsOf(run(GOOD, { trandate: '2026-10-15' }).result).join(), /Oct 2026 is closed/);
-  const adj = run(GOOD, { trandate: '2026-12-31', postingPeriod: '104' }).result;
-  assert.equal(adj.header.period.name, 'Adjust Dec 2026');
-  assert.equal(adj.ok, true);
-  const outside = run(GOOD, { trandate: '2026-11-30', postingPeriod: '103' }).result;
-  assert.equal(outside.ok, true);
-  assert.match(outside.issues.filter((x) => x.level === 'warning').map((x) => x.message).join(), /outside Dec 2026/);
+test('the posting period always follows the date; a closed or missing period flags the date', () => {
+  const nov = run(GOOD, { trandate: '2026-11-30' }).result;
+  assert.equal(nov.header.period.name, 'Nov 2026');
+  const closed = run(GOOD, { trandate: '2026-10-15' }).result;
+  assert.equal(closed.ok, false);
+  const issue = closed.issues.find((x) => /Oct 2026 is closed/.test(x.message));
+  assert.equal(issue.field, 'trandate'); // the page highlights the date field
+  // 31 Dec is in both Dec 2026 and the Dec adjustment period: the monthly period wins
+  assert.equal(run(GOOD, { trandate: '2026-12-31' }).result.header.period.name, 'Dec 2026');
   assert.match(errorsOf(run(GOOD, { trandate: '2027-02-01' }).result).join(), /No accounting period covers/);
   assert.match(errorsOf(run(GOOD, { trandate: '2026-02-30' }).result).join(), /is not a date/);
   assert.match(errorsOf(run(GOOD, { trandate: '' }).result).join(), /Enter the JE date/);
