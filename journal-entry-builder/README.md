@@ -1,8 +1,8 @@
 # Journal Entry Builder (NetSuite Suitelet)
 
-One screen, one pipeline, **one file to upload**. Accountants **paste a range from Excel** or **drop a CSV/XLSX**. Every line then shows in a preview grid with its problems next to it. When every check passes, one click posts **one standard journal entry in USD**, all or nothing, with the source file attached.
+One screen, one pipeline, **one file to upload**. Accountants **type lines into the grid**, **paste a range from Excel** or **drop a CSV/XLSX**; imported lines land in the same editable grid, so anything can be fixed before posting. Every line shows its problems next to it. When every check passes, one click posts **one standard or intercompany journal entry in USD**, all or nothing, with the lines as posted (and the original import) attached.
 
-> **STATUS (2026-12-02): Phase 1 is built and has only been tested locally.** It passes 37 Node tests, including the real Suitelet run end to end with stand-ins for NetSuite's modules, and a browser preview that drives the real page against the real Suitelet code (42 checks). **It has not run in NetSuite yet.** The SuiteQL column names marked *Unverified* below need a first run in the sandbox.
+> **STATUS (2026-12-02): Phase 1 is built and has only been tested locally.** It passes 42 Node tests, including the real Suitelet run end to end with stand-ins for NetSuite's modules, and a browser preview that drives the real page against the real Suitelet code (68 checks). **It has not run in NetSuite yet.** The SuiteQL column names marked *Unverified* below need a first run in the sandbox.
 
 ```
 Browser (inside NetSuite)                     Suitelet jeb_sl.js (SuiteScript 2.1, runs as the user's own role)
@@ -23,9 +23,14 @@ Browser (inside NetSuite)                     Suitelet jeb_sl.js (SuiteScript 2.
 | Required dimensions by account type (`REQUIRED_DIMENSIONS` in config) | line |
 | AR lines need a customer and AP lines need a vendor in Name. Intercompany (eliminate) accounts need a counterparty | line |
 | Amount problems: both debit and credit, negative, blank, not a number, more than 2 decimals | line |
+| Intercompany: each subsidiary balances, at least two subsidiaries, Due To/From on intercompany accounts (and not the line's own subsidiary), accounts available per line subsidiary | entry / line |
 | **Duplicate guard:** external ID = `JEB-` + a SHA-256 of the resolved content (subsidiary, date, period, every line). The same lines can't be posted twice, whether they were pasted or dropped. | entry |
 
 `post` runs every check again in the same request and posts only if all pass. The page can't skip a check.
+
+**Intercompany** (Entry type switch in Step 1) posts a NetSuite **Advanced Intercompany Journal Entry**. Extra columns: **Subsidiary** (blank = the originating subsidiary) and **Due To/From** (the other subsidiary, required on intercompany/eliminate accounts). Extra checks: each subsidiary's lines balance on their own, at least two subsidiaries, Due To/From is a different subsidiary, every account is available to its line's subsidiary. A standard entry refuses lines for other subsidiaries and points to Intercompany.
+
+**The grid** is the single source of truth: typing, pasting a block into a cell (fills across and down), and importing all change it, and every check sends it. Enter moves down (adding a line at the bottom); lines can be added and removed; after posting the grid is read-only until **Start a new entry**.
 
 ## Map
 
@@ -69,7 +74,7 @@ npm run preview   # needs Playwright; writes preview/out/*.png and findings.txt
 3. **Upload one file:** `jeb_sl.js` into **Journal Entry Module**.
    **Fonts (optional):** upload three Univers LT Pro files from the Nussbaum design system into the same folder: `UniversLTPro-Condensed.ttf`, `UniversLTPro-BoldCond.ttf` and `UniversLTPro-55Roman.ttf`. The page uses whichever are there and falls back to Arial Narrow and Helvetica Neue for the rest. The fonts are licensed for internal use only, so they are never committed to this repo.
 4. **Script record:** Customization → Scripting → Scripts → New → `jeb_sl.js` (Suitelet). Deployment: status *Testing* first, **leave "Execute As Role" blank** (so it runs as the user, NetSuite's permissions apply and *Created By* is the real person), audience = the accounting roles, then add a menu link (Transactions → Financial).
-5. **Role permissions** for users: Make Journal Entry (Create), Documents and Files (Create), plus View on Accounts, Accounting Periods, Subsidiaries, Departments, Classes, Locations, the Mode/Service Type segments, Customers and Vendors (for Name lookups).
+5. **Role permissions** for users: Make Journal Entry (Create), Advanced Intercompany Journal Entry (Create) for intercompany, Documents and Files (Create), plus View on Accounts, Accounting Periods, Subsidiaries, Departments, Classes, Locations, the Mode/Service Type segments, Customers and Vendors (for Name lookups).
 6. **First sandbox run, in order:** (a) open the page and confirm the subsidiary and period dropdowns fill; (b) paste the tests' sample lines and click **Check again**. Any *Unverified* column that is wrong surfaces here as a script error in the execution log. (c) Post a small JE and confirm the lines, Mode, memo stamp, external ID and attached file on the record. (d) Paste the same lines again and confirm the duplicate guard blocks them.
 
 **Open it in its own tab:** NetSuite menu links open in the same tab, so add the deployment's URL as a **Shortcut** with **Open in New Window** checked (or Ctrl+click the menu link). The page itself has no NetSuite header or menus.
@@ -77,6 +82,7 @@ npm run preview   # needs Playwright; writes preview/out/*.png and findings.txt
 ## Unverified (check on the first sandbox run)
 
 - SuiteQL columns: `account.eliminate`, `account.includechildren`, the `accountsubsidiarymap` table, `transaction.externalid`, `customer.altname` / `vendor.altname`, `accountingperiod.alllocked`, and the Mode value table `customrecord_cseg_appf_mode`. The Mode **field** `cseg_appf_mode` is validated read-only by the Excel add-in.
+- **Intercompany:** the record type `advintercompanyjournalentry` and the line fields `linesubsidiary` / `duetofromsubsidiary` (`INTERCOMPANY` in `CONFIG`); the feature **Advanced Intercompany Journal Entries** must be on, and users need the matching permission. Whether eliminate-account lines also want a Name on the advanced record.
 - Whether NetSuite itself rejects a second JE with the same external ID. The pre-check blocks duplicates either way, and `DUP_RCRD` is mapped to a clear message if NetSuite catches a double-click race.
 - `REQUIRED_DIMENSIONS` is a starting point (P&L lines need Department, Profit Center and Location). **Confirm it with the controller**, and add Mode/Service Type rules once known.
 - Per-subsidiary restrictions on departments, classes and locations, and GL period locks per subsidiary, aren't pre-checked. NetSuite still rejects them at save, and the message is shown and nothing is posted.
@@ -101,7 +107,7 @@ The page follows the Nussbaum design system for internal tools. Its tokens are c
 - **Stable keys only.** Account number, external ID or name, never internal IDs in the file, so the same file works in sandbox and production. Ambiguity is an error, not a guess.
 - **All or nothing.** One submission is one JE, written with a single `record.save()`. The source file is removed again if the save fails.
 - **No silent drops.** A column whose dimension is switched off is an error, an unknown header column is a warning, and nothing is ignored without telling the user.
-- **Audit:** the source file is attached, the header memo is stamped `[JE Builder: user, time, source]`, and there's one `log.audit` per post.
+- **Audit:** the lines exactly as posted (CSV, after any edits) and the original import (when there was one) are attached, the header memo is stamped `[JE Builder: user, time, source]`, and there's one `log.audit` per post.
 
 ## Phases
 

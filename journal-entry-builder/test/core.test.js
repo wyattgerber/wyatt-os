@@ -264,3 +264,66 @@ test('renderPage inlines scripts and boot data without letting data close the sc
   assert.match(html, /\\u003c\/script>\\u003cb>/);
   assert.match(html, /var b = "\$&";/);
 });
+
+// ---------------------------------------------------------------- intercompany
+
+const IC_HEAD = ['Subsidiary', 'Account', 'Debit', 'Credit', 'Memo', 'Department', 'Profit Center', 'Location', 'Name', 'Due To/From'];
+const IC = [
+  IC_HEAD,
+  ['', '1900', '500.00', '', 'Shared fuel', '', '', '', '', 'Creative Transportation - CTI'],
+  ['', '4000', '', '500.00', 'Shared fuel', 'Operations', 'OTR', 'West', '', ''],
+  ['Creative Transportation - CTI', '6100', '500.00', '', 'Shared fuel', 'Operations', 'OTR', 'West', '', ''],
+  ['CTI', '2900', '', '500.00', 'Shared fuel', '', '', '', '', 'NTS'],
+];
+const ic = (table, header = {}, opts) => run(table, { type: 'intercompany', ...header }, opts);
+
+test('intercompany: lines per subsidiary, each balanced, Due To/From on intercompany accounts, posts as an advanced ICJE', () => {
+  const { result } = ic(IC);
+  assert.deepEqual(errorsOf(result), []);
+  assert.equal(result.header.type, 'intercompany');
+  assert.deepEqual(result.lines.map((l) => l.subsidiary.id), ['2', '2', '3', '3']); // blank = originating (NTS)
+  assert.deepEqual(result.totals.bySubsidiary.map((t) => [t.name, t.debit, t.credit]), [['NTS', '500.00', '500.00'], ['Creative Transportation - CTI', '500.00', '500.00']]);
+  const plan = core.buildRecordPlan(result, config, { user: 'Pat', at: 'now' });
+  assert.equal(plan.recordType, 'advintercompanyjournalentry');
+  assert.deepEqual(plan.lines[0].slice(0, 2), [{ fieldId: 'linesubsidiary', value: '2' }, { fieldId: 'account', value: '12' }]);
+  assert.deepEqual(plan.lines[0].at(-1), { fieldId: 'duetofromsubsidiary', value: '3' });
+  assert.deepEqual(plan.lines[3].at(-1), { fieldId: 'duetofromsubsidiary', value: '2' });
+  assert.ok(!plan.lines[1].some((f) => f.fieldId === 'duetofromsubsidiary')); // revenue line: no due to/from
+  // the same lines as a standard entry are a different entry (and are refused there)
+  assert.notEqual(result.header.externalId, run(IC).result.header.externalId);
+});
+
+test('intercompany: a subsidiary that does not balance on its own is an error, even when the total balances', () => {
+  const t = IC.map((r) => r.slice());
+  t[2][3] = '400.00'; // NTS credit 400
+  t[4][3] = '600.00'; // CTI credit 600
+  const { result } = ic(t);
+  assert.equal(result.totals.difference, '0.00');
+  const e = errorsOf(result).join(' | ');
+  assert.match(e, /NTS does not balance on its own: debits 500\.00, credits 400\.00, difference 100\.00/);
+  assert.match(e, /Creative Transportation - CTI does not balance on its own/);
+});
+
+test('intercompany: Due To/From rules, unknown subsidiaries, and at least two subsidiaries', () => {
+  const t = IC.map((r) => r.slice());
+  t[1][9] = '';            // intercompany account without Due To/From
+  t[4][9] = 'CTI';         // Due To/From = its own subsidiary
+  t[3][0] = 'Nowhere Inc'; // unknown line subsidiary
+  const { result } = ic(t);
+  assert.match(lineErrors(result, 2).join(), /put the other subsidiary in Due To\/From/);
+  assert.match(lineErrors(result, 5).join(), /must be the other subsidiary/);
+  assert.match(lineErrors(result, 4).join(), /Subsidiary "Nowhere Inc" was not found/);
+  const elim = ic([IC_HEAD, ['Elimination', '6100', '1', '', '', 'Operations', 'OTR', 'West', '', ''], ['', '2100', '', '1', '', '', '', '', '', '']]).result;
+  assert.match(lineErrors(elim, 2).join(), /elimination subsidiary/);
+  const oneSub = ic([IC_HEAD, ['', '6100', '1', '', '', 'Operations', 'OTR', 'West', '', ''], ['', '2100', '', '1', '', '', '', '', '', '']]).result;
+  assert.match(errorsOf(oneSub).join(), /needs lines in at least two subsidiaries/);
+});
+
+test('standard entries refuse other subsidiaries and Due To/From, and point to Intercompany', () => {
+  const { result } = run(IC);
+  assert.match(lineErrors(result, 4).join(), /This line is for Creative Transportation - CTI\. To post across subsidiaries, switch the entry type to Intercompany/);
+  assert.match(lineErrors(result, 2).join(), /Due To\/From is only for intercompany entries/);
+  // the entry's own subsidiary named on a line is fine
+  const same = run([['Subsidiary', 'Account', 'Debit', 'Credit'], ['NTS', '1040', '5', ''], ['', '1040', '', '5']]).result;
+  assert.deepEqual(errorsOf(same), []);
+});

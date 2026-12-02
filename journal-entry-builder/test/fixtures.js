@@ -2,7 +2,7 @@
 const SUBSIDIARIES = [
   { id: '1', name: 'Parent Company', fullname: 'Parent Company', parent: null, isinactive: false, iselimination: false },
   { id: '2', name: 'NTS', fullname: 'Parent Company : NTS', parent: '1', isinactive: false, iselimination: false },
-  { id: '3', name: 'Creative Transportation - CTI', fullname: 'Parent Company : Creative Transportation - CTI', parent: '1', isinactive: false, iselimination: false },
+  { id: '3', name: 'Creative Transportation - CTI', fullname: 'Parent Company : Creative Transportation - CTI', externalid: 'CTI', parent: '1', isinactive: false, iselimination: false },
   { id: '9', name: 'Elimination', fullname: 'Parent Company : Elimination', parent: '1', isinactive: false, iselimination: true },
 ];
 
@@ -28,6 +28,7 @@ const ACCOUNTS = [
   acct('20', '1050', 'CTI Only Cash', 'Bank', { subsidiaries: ['3'], includechildren: false }),
   acct('21', '6300', 'Repairs', 'Expense'),
   acct('22', '6300', 'Repairs (dup)', 'Expense'),
+  acct('23', '2900', 'Intercompany Payable', 'OthCurrLiab', { eliminate: true }),
 ];
 
 const DIMENSIONS = {

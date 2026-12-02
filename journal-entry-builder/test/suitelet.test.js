@@ -35,7 +35,8 @@ test('GET renders the page inside a NetSuite form with boot data and both script
   assert.deepEqual(boot.subsidiaries.map((s) => s.id), ['1', '2', '3']); // elimination subsidiary left out
   assert.equal(boot.postReady, true);
   assert.equal(boot.periods.find((p) => p.name === 'Oct 2026').closed, true);
-  assert.deepEqual(boot.columns.find((c) => c.key === 'serviceType'), { key: 'serviceType', label: 'Service Type', enabled: false });
+  assert.deepEqual(boot.columns.find((c) => c.key === 'serviceType'), { key: 'serviceType', label: 'Service Type', ic: false, enabled: false });
+  assert.deepEqual(boot.columns.filter((c) => c.ic).map((c) => c.label), ['Subsidiary', 'Due To/From']);
 });
 
 test('one file: the script returns only its entry point, and the page carries its own browser code', () => {
@@ -76,7 +77,7 @@ test('check never writes; post writes one JE, the source file and the attachment
 
   const res = sl.post(body('post'));
   assert.equal(res.status, 200);
-  assert.deepEqual(res.posted, { id: '9001', tranid: 'JE9001', url: '/app/accounting/transactions/journal.nl?id=9001', fileId: '500', warnings: [] });
+  assert.deepEqual(res.posted, { id: '9001', tranid: 'JE9001', url: '/app/accounting/transactions/journal.nl?id=9001', fileId: '500', fileIds: ['500', '501'], warnings: [] });
   const [rec] = sl.state.records;
   assert.equal(rec.type, 'journalentry');
   assert.equal(rec.isDynamic, false);
@@ -90,12 +91,16 @@ test('check never writes; post writes one JE, the source file and the attachment
     { sublistId: 'line', account: '16', debit: 1234.56, memo: 'Nov fuel', department: '2', class: '2', location: '1', cseg_appf_mode: '1' },
     { sublistId: 'line', account: '13', credit: 1234.56, memo: 'Nov fuel', entity: '600' },
   ]);
-  const [f] = sl.state.files;
-  assert.equal(f.folder, '42');
-  assert.equal(f.fileType, 'PLAINTEXT');
-  assert.equal(f.contents, PASTE);
-  assert.match(f.name, /^JEB-[0-9A-F]{32}_\d{8}T\d{6}_pasted\.tsv$/);
-  assert.deepEqual(sl.state.attached, [{ file: '500', to: '9001' }]);
+  // two files: the lines exactly as posted (CSV), and the original paste
+  const [lines, orig] = sl.state.files;
+  assert.equal(lines.folder, '42');
+  assert.equal(lines.fileType, 'CSV');
+  assert.match(lines.name, /^JEB-[0-9A-F]{32}_\d{8}T\d{6}_lines\.csv$/);
+  assert.equal(lines.contents.split('\r\n')[1], '6100,"1,234.56",,Nov fuel,Operations,OTR,West,Truckload,');
+  assert.equal(orig.fileType, 'PLAINTEXT');
+  assert.equal(orig.contents, PASTE);
+  assert.match(orig.name, /^JEB-[0-9A-F]{32}_\d{8}T\d{6}_pasted\.tsv$/);
+  assert.deepEqual(sl.state.attached, [{ file: '500', to: '9001' }, { file: '501', to: '9001' }]);
   assert.equal(sl.state.logs.filter((l) => l[0] === 'audit').length, 1);
 
   // the same upload again is blocked by the duplicate guard
@@ -122,7 +127,7 @@ test('a NetSuite save failure deletes the saved source file and explains', () =>
   const res = sl.post(body('post'));
   assert.equal(res.status, 400);
   assert.match(res.error, /NetSuite rejected the JE, so nothing was posted: Invalid account/);
-  assert.deepEqual(sl.state.deleted, ['500']);
+  assert.deepEqual(sl.state.deleted, ['500', '501']);
   sl.state.failSave = { name: 'DUP_RCRD', message: 'A record with this external ID already exists.' };
   assert.match(sl.post(body('post')).error, /already exists/);
 });
@@ -165,13 +170,18 @@ test('source files: XLSX travels base64, wrong encodings and other types are ref
   const sl = createSuitelet();
   const xlsx = sl.post(body('post', { source: { kind: 'file', name: 'Nov accrual (v2).xlsx', encoding: 'base64', content: 'UEsDBA==' } }));
   assert.equal(xlsx.posted.id, '9001');
-  assert.equal(sl.state.files[0].fileType, 'EXCEL');
-  assert.match(sl.state.files[0].name, /_Nov_accrual_v2_\.xlsx$/);
+  assert.equal(sl.state.files[1].fileType, 'EXCEL');
+  assert.match(sl.state.files[1].name, /_Nov_accrual_v2_\.xlsx$/);
   const sl2 = createSuitelet();
   assert.match(sl2.post(body('post', { source: { kind: 'file', name: 'x.xlsx', encoding: 'text', content: 'abc' } })).error, /wrong encoding/);
   assert.match(sl2.post(body('post', { source: { kind: 'file', name: 'x.pdf', encoding: 'base64', content: 'abc' } })).error, /Only CSV/);
-  assert.match(sl2.post(body('post', { source: { kind: 'paste' } })).error, /source data is missing/);
-  assert.equal(sl2.state.records.length, 0);
+  // lines typed by hand: no original import, only the posted-lines CSV
+  const typed = sl2.post(body('post', { source: null }));
+  assert.equal(typed.posted.id, '9001');
+  assert.deepEqual(typed.posted.fileIds, ['500']);
+  assert.match(sl2.state.records[0].body.memo, /, typed\]$/);
+  assert.equal(sl2.state.records.length, 1); // only the typed entry: the refused uploads wrote nothing
+  assert.equal(sl2.state.files.length, 1);
 });
 
 test('unexpected errors are logged and reported without detail', () => {
@@ -179,4 +189,23 @@ test('unexpected errors are logged and reported without detail', () => {
   const res = sl.post(JSON.stringify({ action: 'check', header: { subsidiary: '2', trandate: '2026-11-30' }, table: [['Account', 'Debit', 'Credit', 'Department'], ['6100', '1', '', 'X'], ['2100', '', '1', '']] }));
   assert.equal(res.status, 200); // a normal lookup miss is a check result, not a crash
   assert.match(JSON.stringify(res.result), /Department \\"X\\" was not found/);
+});
+
+test('intercompany post: one advanced intercompany JE with a subsidiary on every line', () => {
+  const sl = createSuitelet();
+  const table = [
+    ['Subsidiary', 'Account', 'Debit', 'Credit', 'Memo', 'Department', 'Profit Center', 'Location', 'Mode', 'Service Type', 'Name', 'Due To/From'],
+    ['', '1900', '500.00', '', 'Shared fuel', '', '', '', '', '', '', 'CTI'],
+    ['', '4000', '', '500.00', 'Shared fuel', 'Operations', 'OTR', 'West', '', '', '', ''],
+    ['CTI', '6100', '500.00', '', 'Shared fuel', 'Operations', 'OTR', 'West', '', '', '', ''],
+    ['CTI', '2900', '', '500.00', 'Shared fuel', '', '', '', '', '', '', 'NTS'],
+  ];
+  const res = sl.post(JSON.stringify({ action: 'post', header: { type: 'intercompany', subsidiary: '2', trandate: '2026-11-30', memo: 'IC fuel' }, table, source: null }));
+  assert.equal(res.status, 200, res.error);
+  assert.equal(res.posted.id, '9001');
+  const [rec] = sl.state.records;
+  assert.equal(rec.type, 'advintercompanyjournalentry');
+  assert.equal(rec.body.subsidiary, '2');
+  assert.deepEqual(rec.lines.map((l) => [l.linesubsidiary, l.account, l.debit || -l.credit, l.duetofromsubsidiary]), [['2', '12', 500, '3'], ['2', '15', -500, undefined], ['3', '16', 500, undefined], ['3', '23', -500, '2']]);
+  assert.match(rec.body.memo, /^IC fuel \[JE Builder: Pat Doe, .*, typed\]$/);
 });
