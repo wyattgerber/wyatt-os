@@ -2,7 +2,7 @@
 
 One screen, one pipeline. Accountants **paste a range from Excel** or **drop a CSV/XLSX**. Every line then shows in a preview grid with its problems next to it. When every check passes, one click posts **one standard journal entry**, all or nothing, with the source file attached.
 
-> **STATUS (2026-12-02): Phase 1 is built and has only been tested locally.** It passes 35 Node tests, including the real Suitelet run end to end with stand-ins for NetSuite's modules, and a browser preview that drives the real page against the real Suitelet code (23 checks). **It has not run in NetSuite yet.** The SuiteQL column names marked *Unverified* below need a first run in the sandbox.
+> **STATUS (2026-12-02): Phase 1 is built and has only been tested locally.** It passes 35 Node tests, including the real Suitelet run end to end with stand-ins for NetSuite's modules, and a browser preview that drives the real page against the real Suitelet code (26 checks). **It has not run in NetSuite yet.** The SuiteQL column names marked *Unverified* below need a first run in the sandbox.
 
 ```
 Browser (inside NetSuite)                     Suitelet (SuiteScript 2.1, runs as the user's own role)
@@ -54,6 +54,7 @@ npm run preview   # needs Playwright; writes preview/out/*.png and findings.txt
 ## Install in the NetSuite sandbox
 
 1. **File Cabinet:** upload the 8 files in `src/FileCabinet/SuiteScripts/JEBuilder/` to `SuiteScripts/JEBuilder/`. If you use another folder, change `ASSET_DIR`.
+   **Fonts (optional, recommended):** upload these five Univers LT Pro files from the Nussbaum design system to `SuiteScripts/JEBuilder/fonts/`: `UniversLTPro-Condensed.ttf`, `UniversLTPro-BoldCond.ttf`, `UniversLTPro-45Light.ttf`, `UniversLTPro-55Roman.ttf` and `UniversLTPro-65Bold.ttf`. The page loads whichever ones are there and falls back to Arial Narrow and Helvetica Neue for the rest. The fonts are licensed for internal use only, so they are never committed to this repo.
 2. **Source folder:** create a File Cabinet folder for uploaded sources, for example `JE Builder Sources`, restricted to accounting. Put its internal ID in `SOURCE_FOLDER_ID` in `jeb_config.js` and re-upload the file. Until this is set, checks work but posting is switched off, and the page says so.
 3. **Service Type:** run `netsuite-excel/scripts/Probe-Segments.ps1`, then set the Service Type `field` (`cseg_...`) and `table` (`customrecord_cseg_...`) in `jeb_config.js`. Until then, a Service Type value is an error. It is never silently dropped.
 4. **Script record:** Customization → Scripting → Scripts → New → `jeb_sl.js` (Suitelet). Deployment: status *Testing* first, **leave "Execute As Role" blank** (so it runs as the user, NetSuite's permissions apply and *Created By* is the real person), audience = the accounting roles, then add a menu link (Transactions → Financial).
@@ -67,6 +68,15 @@ npm run preview   # needs Playwright; writes preview/out/*.png and findings.txt
 - `REQUIRED_DIMENSIONS` is a starting point (P&L lines need Department, Profit Center and Location). **Confirm it with the controller**, and add Mode/Service Type rules once known.
 - Per-subsidiary restrictions on departments, classes and locations, and GL period locks per subsidiary, aren't pre-checked. NetSuite still rejects them at save, and the message is shown and nothing is posted.
 - Phase 1 posts in the subsidiary's base currency only (no currency column).
+
+## Look and feel (Nussbaum design system)
+
+The page follows the Nussbaum design system for internal tools. Its tokens are copied into `jeb_page.html` and scoped to `#jeb`, so NetSuite's own styles aren't touched.
+
+- Near-monochrome grays. Red is used only for the one primary button (**Post journal entry**), focus rings, the STEP overlines, the ERROR word and the bad value itself, plus the single red **POSTED.** panel after a post.
+- Internal Blue, used sparingly, marks "every check passed", the setup notice and the drag-over state.
+- Status is a word (ERROR / WARNING / OK), never a red row. Each problem is listed on its own full-width line under its row, so it stays visible however wide the entry is.
+- Headings, labels, table headers and buttons are condensed and ALL CAPS. Body text is Univers Light/Roman in sentence case. Corners are 2px on inputs and buttons and 4px on cards. There are no gradients and no emoji.
 
 ## Design rules
 

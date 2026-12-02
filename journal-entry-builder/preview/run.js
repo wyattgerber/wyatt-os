@@ -73,6 +73,8 @@ const tsv = (t) => t.map((r) => r.join('\t')).join('\r\n') + '\r\n';
   check((await text('#jeb-msgs')).includes('do not balance'), 'Out-of-balance message shown');
   check(await page.locator('#jeb-post').isDisabled(), 'Post button disabled while there are errors');
   check(await page.locator('#jeb-grid tbody tr.has-error').count() === 3, 'Three rows flagged (the 2100 line is fine)');
+  check(await page.locator('#jeb-grid .tag.error').count() >= 4, 'Status shown as the word ERROR, not a red row');
+  check((await text('#jeb-grid tbody')).includes('Account 6200 is inactive'), 'Problems shown on their own line under the row');
   await page.screenshot({ path: path.join(OUT, '2-errors.png'), fullPage: true });
 
   // 2) clean paste
@@ -93,9 +95,10 @@ const tsv = (t) => t.map((r) => r.join('\t')).join('\r\n') + '\r\n';
 
   // 4) post
   await page.click('#jeb-post');
-  await page.waitForSelector('#jeb-banner.ok');
-  const banner = await text('#jeb-banner');
-  check(/Posted Journal JE9001/.test(banner), `Posted: "${banner.trim()}"`);
+  await page.waitForSelector('#jeb-panel:not([hidden])');
+  const banner = await text('#jeb-panel');
+  check(/Journal JE9001 is in NetSuite for 1,644\.56/.test(banner), `Posted panel: "${banner.replace(/\s+/g, ' ').trim()}"`);
+  check((await page.getAttribute('#jeb-panel-link', 'href')).includes('id=9001'), 'Panel links to the new journal');
   check(sl.state.records.length === 1 && sl.state.attached.length === 1, 'One JE saved, source file attached');
   check(await page.locator('#jeb-post').isDisabled(), 'Post button disabled after posting');
   await page.screenshot({ path: path.join(OUT, '4-posted.png'), fullPage: true });

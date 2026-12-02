@@ -40,7 +40,11 @@ function createSuitelet(opts = {}) {
     },
     'N/file': {
       Type: { CSV: 'CSV', PLAINTEXT: 'PLAINTEXT', EXCEL: 'EXCEL' },
-      load: ({ id }) => ({ getContents: () => fs.readFileSync(path.join(DIR, id.replace('SuiteScripts/JEBuilder/', '')), 'utf8') }),
+      load: ({ id }) => {
+        const f = path.join(DIR, id.replace('SuiteScripts/JEBuilder/', ''));
+        if (!fs.existsSync(f)) { const e = new Error('That record does not exist.'); e.name = 'RCRD_DSNT_EXIST'; throw e; }
+        return { url: `/core/media/media.nl?id=${encodeURIComponent(id)}`, getContents: () => fs.readFileSync(f, 'utf8') };
+      },
       create: (spec) => ({ save: () => { const id = String(500 + state.files.length); state.files.push({ id, ...spec }); return id; } }),
       delete: ({ id }) => state.deleted.push(String(id)),
     },

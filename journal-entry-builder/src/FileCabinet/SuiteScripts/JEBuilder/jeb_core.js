@@ -467,11 +467,12 @@ define([], function () {
 
   // ---------------------------------------------------------------- page
 
-  /** Inlines the page's scripts and boot data into the HTML template (used by the Suitelet and the preview). */
-  function renderPage(template, scripts, boot) {
+  /** Inlines the page's fonts, scripts and boot data into the HTML template (used by the Suitelet and the preview). */
+  function renderPage(template, scripts, boot, fontsHtml) {
     const json = JSON.stringify(boot).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
     const js = scripts.map((s) => String(s).replace(/<\/script/gi, '<\\/script')).join('\n;\n');
     return template
+      .replace('<!--JEB:FONTS-->', () => fontsHtml || '')
       .replace('<!--JEB:BOOT-->', () => `<script>window.JEB_BOOT = ${json};</script>`)
       .replace('<!--JEB:SCRIPTS-->', () => `<script>\n${js}\n</script>`);
   }

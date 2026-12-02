@@ -24,6 +24,8 @@ test('GET renders the page inside a NetSuite form with boot data and both script
   assert.match(html, /window\.JEB_BOOT = \{/);
   assert.match(html, /JEBParse/);
   assert.match(html, /id="jeb-drop"/);
+  assert.doesNotMatch(html, /<!--JEB:/); // every placeholder filled
+  assert.doesNotMatch(html, /@font-face/); // fonts not uploaded here: fallbacks, no broken URLs
   const boot = JSON.parse(/window\.JEB_BOOT = (\{.*?\});<\/script>/s.exec(html)[1]);
   assert.deepEqual(boot.subsidiaries.map((s) => s.id), ['1', '2', '3']); // elimination subsidiary left out
   assert.equal(boot.postReady, true);

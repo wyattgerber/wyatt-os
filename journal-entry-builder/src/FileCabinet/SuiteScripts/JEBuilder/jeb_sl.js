@@ -23,6 +23,23 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
       return h.digest({ outputEncoding: encode.Encoding.HEX });
     }
 
+    // Univers LT Pro (Nussbaum design system), licensed for internal use: uploaded to the File Cabinet, never to the repo.
+    // Missing files are skipped and the page falls back to Arial Narrow / Helvetica Neue.
+    const FONTS = [
+      ['Univers LT Pro Cond', 'UniversLTPro-Condensed.ttf', 400], ['Univers LT Pro Cond', 'UniversLTPro-BoldCond.ttf', 700],
+      ['Univers LT Pro', 'UniversLTPro-45Light.ttf', 300], ['Univers LT Pro', 'UniversLTPro-55Roman.ttf', 400], ['Univers LT Pro', 'UniversLTPro-65Bold.ttf', 700],
+    ];
+    function fontFaces() {
+      const rules = [];
+      for (const [family, name, weight] of FONTS) {
+        try {
+          const f = file.load({ id: config.ASSET_DIR + 'fonts/' + name });
+          if (f.url) rules.push(`@font-face{font-family:"${family}";src:url("${f.url}") format("truetype");font-weight:${weight};font-style:normal;font-display:swap}`);
+        } catch (e) { /* not uploaded: fallback fonts */ }
+      }
+      return rules.length ? `<style>${rules.join('')}</style>` : '';
+    }
+
     function asset(name) {
       return file.load({ id: config.ASSET_DIR + name }).getContents();
     }
@@ -55,7 +72,7 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
         maxSourceBytes: config.MAX_SOURCE_BYTES,
         postReady: !!config.SOURCE_FOLDER_ID,
       };
-      const html = core.renderPage(asset('jeb_page.html'), [asset('jeb_parse.js'), asset('jeb_page.js')], boot);
+      const html = core.renderPage(asset('jeb_page.html'), [asset('jeb_parse.js'), asset('jeb_page.js')], boot, fontFaces());
       const form = serverWidget.createForm({ title: 'Journal Entry Builder' });
       form.addField({ id: 'custpage_jeb', type: serverWidget.FieldType.INLINEHTML, label: ' ' }).defaultValue = html;
       context.response.writePage(form);

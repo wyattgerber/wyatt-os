@@ -216,9 +216,7 @@
       state.result = data.result;
       if (data.posted) {
         state.posted = true;
-        const link = el('a', { href: data.posted.url, target: '_blank', rel: 'noopener', text: data.posted.tranid ? `Journal ${data.posted.tranid}` : `Journal (internal ID ${data.posted.id})` });
-        const extra = data.posted.warnings && data.posted.warnings.length ? ' ' + data.posted.warnings.join(' ') : '';
-        showBanner('ok', ['Posted ', link, ` for ${r.totals.debit}. The source data is attached.${extra}`]);
+        showPosted(data.posted, r);
       } else {
         showBanner('err', 'Nothing was posted: the entry no longer passes every check (see below).');
       }
@@ -246,13 +244,27 @@
 
   // ---------------------------------------------------------------- rendering
 
-  function showBanner(kind, content) {
-    const b = $('jeb-banner');
-    b.className = `banner ${kind}`;
-    b.replaceChildren(...[].concat(content));
-    b.hidden = false;
+  /** Status is a word (ERROR / WARNING / OK), not a red band. */
+  function tag(level) {
+    return el('span', { class: `tag ${level}`, text: level === 'error' ? 'Error' : level === 'warning' ? 'Warning' : 'OK' });
   }
-  function hideBanner() { $('jeb-banner').hidden = true; }
+
+  function showBanner(kind, message) {
+    const b = $('jeb-banner');
+    b.replaceChildren(tag('error'), el('span', { text: message }));
+    b.hidden = false;
+    $('jeb-panel').hidden = true;
+  }
+  function hideBanner() { $('jeb-banner').hidden = true; $('jeb-panel').hidden = true; }
+
+  function showPosted(posted, r) {
+    const name = posted.tranid ? `Journal ${posted.tranid}` : `The journal (internal ID ${posted.id})`;
+    const warn = posted.warnings && posted.warnings.length ? ' ' + posted.warnings.join(' ') : ' We attached your source data to it.';
+    $('jeb-panel-text').textContent = `${name} is in NetSuite for ${r.totals.debit}.${warn}`;
+    $('jeb-panel-link').href = posted.url;
+    $('jeb-banner').hidden = true;
+    $('jeb-panel').hidden = false;
+  }
 
   function stat(id, value, cls) {
     const s = $(id);
@@ -278,36 +290,42 @@
     stat('jeb-s-lines', String(r.counts.lines));
     stat('jeb-s-debit', r.totals.debit);
     stat('jeb-s-credit', r.totals.credit);
-    stat('jeb-s-diff', r.totals.difference, r.totals.debitCents === r.totals.creditCents ? 'good' : 'bad');
-    stat('jeb-s-errors', String(r.counts.errors), r.counts.errors ? 'bad' : 'good');
+    stat('jeb-s-diff', r.totals.difference, r.totals.debitCents === r.totals.creditCents ? '' : 'bad');
+    stat('jeb-s-errors', String(r.counts.errors), r.counts.errors ? 'bad' : '');
     stat('jeb-s-warnings', String(r.counts.warnings));
     const ph = $('jeb-period-hint');
     if (!$('jeb-period').value && r.header.period) ph.textContent = `\u2192 ${r.header.period.name}`;
 
-    for (const i of r.issues) msgs.append(el('li', { class: i.level, text: (i.level === 'error' ? 'Error: ' : 'Warning: ') + i.message }));
-    if (r.ok && !state.posted) msgs.append(el('li', { class: 'ok', text: BOOT.postReady ? 'Every check passed. Ready to post.' : 'Every check passed. (Posting is switched off until setup is finished.)' }));
+    for (const i of r.issues) msgs.append(el('li', { class: i.level }, [tag(i.level), el('span', { text: i.message })]));
+    if (r.ok && !state.posted) msgs.append(el('li', { class: 'ok' }, [tag('ok'), el('span', { text: BOOT.postReady ? 'Every check passed. Review the lines, then post.' : 'Every check passed. Posting is off until setup is finished.' })]));
 
     // columns present in the data, in the standard order
     const present = new Set(r.columns.filter(Boolean));
     if (present.has('amount')) { present.add('debit'); present.add('credit'); }
     const cols = BOOT.columns.filter((c) => present.has(c.key) || c.key === 'debit' || c.key === 'credit' || c.key === 'account');
 
-    grid.tHead.replaceChildren(el('tr', null, [el('th', { text: 'Row' })]
-      .concat(cols.map((c) => el('th', { class: c.key === 'debit' || c.key === 'credit' ? 'num' : '', text: c.label })), [el('th', { text: 'Check' })])));
+    // Row | Status | data columns. Problems go on their own full-width line under the row, so they are never
+    // scrolled out of sight on a wide entry.
+    const span = String(cols.length + 2);
+    grid.tHead.replaceChildren(el('tr', null, [el('th', { text: 'Row' }), el('th', { text: 'Status' })]
+      .concat(cols.map((c) => el('th', { class: c.key === 'debit' || c.key === 'credit' ? 'num' : '', text: c.label })))));
 
-    const body = r.lines.map((l) => {
+    const body = [];
+    for (const l of r.lines) {
       const bad = new Set(l.issues.filter((x) => x.level === 'error').map((x) => x.field));
       if (bad.has('amount')) { bad.add('debit'); bad.add('credit'); }
-      const cells = cols.map((c) => cell(c.key, l, bad.has(c.key)));
-      const issues = el('td', { class: 'issues' }, l.issues.length
-        ? l.issues.map((x) => el('div', { class: x.level === 'warning' ? 'w' : '', text: x.message }))
-        : [el('span', { class: 'sub', text: '\u2713' })]);
-      return el('tr', { class: l.issues.some((x) => x.level === 'error') ? 'has-error' : '' }, [el('td', { class: 'rowno', text: String(l.row) })].concat(cells, [issues]));
-    });
-    grid.tBodies[0].replaceChildren(...(body.length ? body : [el('tr', null, [el('td', { class: 'empty', colspan: String(cols.length + 2), text: 'No lines.' })])]));
+      const level = l.issues.some((x) => x.level === 'error') ? 'error' : l.issues.length ? 'warning' : 'ok';
+      body.push(el('tr', { class: `line ${level === 'error' ? 'has-error' : ''} ${l.issues.length ? 'has-issues' : ''}` },
+        [el('td', { class: 'rowno', text: String(l.row) }), el('td', null, [tag(level)])].concat(cols.map((c) => cell(c.key, l, bad.has(c.key))))));
+      if (l.issues.length) {
+        body.push(el('tr', { class: 'issue-row' }, [el('td', { colspan: span }, [el('div', { class: 'issues' },
+          l.issues.map((x) => el('div', null, [tag(x.level), el('span', { text: x.message })])))])]));
+      }
+    }
+    grid.tBodies[0].replaceChildren(...(body.length ? body : [el('tr', null, [el('td', { class: 'empty', colspan: span, text: 'No lines.' })])]));
 
-    grid.tFoot.replaceChildren(el('tr', null, [el('td', { text: 'Total' })].concat(cols.map((c) =>
-      el('td', { class: c.key === 'debit' || c.key === 'credit' ? 'num' : '', text: c.key === 'debit' ? r.totals.debit : c.key === 'credit' ? r.totals.credit : '' })), [el('td')])));
+    grid.tFoot.replaceChildren(el('tr', null, [el('td', { text: 'Total' }), el('td')].concat(cols.map((c) =>
+      el('td', { class: c.key === 'debit' || c.key === 'credit' ? 'num' : '', text: c.key === 'debit' ? r.totals.debit : c.key === 'credit' ? r.totals.credit : '' })))));
     updatePostButton();
   }
 
@@ -319,10 +337,10 @@
 
   function cell(key, l, bad) {
     const raw = l.raw || {};
-    const cls = (bad ? 'bad ' : '') + (key === 'debit' || key === 'credit' ? 'num' : key === 'memo' ? 'memo' : '');
+    const cls = (bad ? 'bad ' : key === 'account' ? 'strong ' : '') + (key === 'debit' || key === 'credit' ? 'num' : key === 'memo' ? 'memo' : '');
     if (key === 'account') {
       const same = l.account && String(raw.account || '').trim().toLowerCase() === String(l.account.name).toLowerCase();
-      return el('td', { class: cls }, [raw.account || '', l.account && !same ? el('span', { class: 'sub', text: l.account.name }) : null]);
+      return el('td', { class: cls }, [el('span', { class: 'v', text: raw.account || '' }), l.account && !same ? el('span', { class: 'sub', text: l.account.name }) : null]);
     }
     if (key === 'debit' || key === 'credit') {
       const cents = key === 'debit' ? l.debitCents : l.creditCents;
@@ -330,11 +348,11 @@
       return el('td', { class: cls, text: bad && !cents ? (raw.amount !== undefined ? raw.amount : raw[key] || '') : text });
     }
     if (key === 'name') {
-      return el('td', { class: cls }, [raw.name || '', l.entity ? el('span', { class: 'sub', text: l.entity.kind }) : null]);
+      return el('td', { class: cls }, [el('span', { class: 'v', text: raw.name || '' }), l.entity ? el('span', { class: 'sub', text: l.entity.kind }) : null]);
     }
     if (key === 'memo') return el('td', { class: cls, text: raw.memo || '' });
     const d = l.dims && l.dims[key];
-    return el('td', { class: cls }, [raw[key] || '', d && d.name !== raw[key] ? el('span', { class: 'sub', text: d.name }) : null]);
+    return el('td', { class: cls }, [el('span', { class: 'v', text: raw[key] || '' }), d && d.name !== raw[key] ? el('span', { class: 'sub', text: d.name }) : null]);
   }
 
   init();
