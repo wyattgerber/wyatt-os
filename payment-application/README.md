@@ -7,6 +7,13 @@ The NetSuite Suitelet AR uses to apply customer remittances, plus the Map/Reduce
 | `nts_remittance_apply_sl.js` | Suitelet. You drop a remittance CSV, it finds each invoice, and you review the result. On commit it saves a JSON batch file and queues the Map/Reduce. It writes nothing to the ledger. |
 | `nts_remittance_apply_mr.js` | Map/Reduce. Creates one customer payment per batch. Unchanged by the redesign. |
 
+## Two ways in
+
+The first screen has two tabs:
+
+- **Upload a file.** Drop the remittance CSV, or click to choose one. **Download template** saves `remittance-template.csv` with the exact header row. Fill it in, save it as CSV, and drop it back.
+- **Enter manually.** Type payments into a grid with the same columns. Each new row copies Billto and Pay Date from the row above, and a running total shows paid, fees and cash. **Look up** sends the rows through the same review screen as a file, so every lookup and check applies. Typed rows are kept for the browser tab's session, so going back from review doesn't lose them. They're cleared once the payments are submitted. A row with nothing but Billto and Pay Date is treated as empty.
+
 ## The remittance CSV
 
 The first row is the header. Columns are matched by name, so their order does not matter:

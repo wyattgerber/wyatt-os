@@ -132,6 +132,8 @@ function (serverWidget, query, file, task, runtime, url) {
     };
     var EXPECTED_LAYOUT =
         'Invoice #, Reference #, CASS #, Billto, Paid Amount, Fee, Pay Date, Description';
+    // The same, as the template's header row.
+    var HEADER_CSV = EXPECTED_LAYOUT.split(', ').join(',');
 
     // The order rows are looked up in. raw = the property readCsv fills.
     var LOOKUP_KEYS = [
@@ -978,7 +980,33 @@ function (serverWidget, query, file, task, runtime, url) {
         '.nbpa-help--error{color:var(--red-text);font-weight:700;}' +
 
         // Upload -- a centred column.
-        '#nbpa-upload{max-width:760px;margin:0 auto;}' +
+        '#nbpa-upload{margin:0 auto;}' +
+        '.nbpa-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;}' +
+        '.nbpa-btn svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.75;' +
+            'stroke-linecap:round;stroke-linejoin:round;flex:none;}' +
+        // Tabs: condensed caps, red rule under the active one.
+        '.nbpa-tabs{display:flex;justify-content:center;gap:8px;margin:0 auto 32px;' +
+            'border-bottom:1px solid var(--border-subtle);max-width:760px;}' +
+        '.nbpa-tabs button{padding:12px 20px;margin-bottom:-1px;border:0;border-bottom:2px solid transparent;' +
+            'background:transparent;cursor:pointer;font-family:var(--font-display);font-weight:700;font-size:14px;' +
+            'letter-spacing:.06em;text-transform:uppercase;color:var(--fg-2);' +
+            'transition:color 150ms var(--ease),border-color 150ms var(--ease);}' +
+        '.nbpa-tabs button:hover{color:var(--fg-1);}' +
+        '.nbpa-tabs button[aria-selected="true"]{color:var(--fg-1);border-bottom-color:var(--nb-red);}' +
+        // Manual entry grid
+        '.nbpa-entry{min-width:1080px;}' +
+        '.nbpa-entry td{padding:8px 6px;border-bottom:1px solid var(--border-subtle);}' +
+        '.nbpa-entry th{padding:8px 6px;}' +
+        '.nbpa-entry tbody tr:hover td{background:transparent;}' +
+        '.nbpa-entry tr:last-child td{border-bottom:1px solid var(--border-subtle);}' +
+        '.nbpa-entry .nbpa-in{font-size:14px;padding:8px;}' +
+        '.nbpa-x{display:inline-flex;align-items:center;justify-content:center;width:32px;height:34px;padding:0;' +
+            'border:0;border-radius:2px;background:transparent;color:var(--fg-2);cursor:pointer;}' +
+        '.nbpa-x:hover{background:var(--bg-2);color:var(--red-text);}' +
+        '.nbpa-x svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;}' +
+        '.nbpa-grid-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;' +
+            'gap:8px 16px;margin-top:8px;}' +
+        '.nbpa-sum{font-size:14px;color:var(--fg-2);font-variant-numeric:tabular-nums;}' +
         '.nbpa-narrow{max-width:760px;margin-left:auto;margin-right:auto;}' +
         '.nbpa-drop{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;' +
             'min-height:240px;padding:40px 24px;border:2px dashed var(--border-control);border-radius:4px;' +
@@ -1127,6 +1155,31 @@ function (serverWidget, query, file, task, runtime, url) {
         '/dGx3z3Fikv8wgpE/K6IsJ5YhIVFgHi0Ss03dUUsrmqqncrVYvjpAQPj2DCwF8YTx6DUfLPBBVkmIkQeWhiacBVIyeeW9DlurAcA' +
         'UqhpAOhUvIrhiPjBmXhc/uEJEQCotTU0aQoer//Yyu4HBByngwiIMBY/zn/kUyr/M2seIA+QB8gD5AHyAHmAIxj/BxCuDZzj0nxl' +
         'AAAAAElFTkSuQmCC';
+
+    var ICON_DOWNLOAD =
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>' +
+        '<polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>';
+    var ICON_PLUS = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>';
+    var ICON_X    = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
+
+    // Manual entry: one input per CSV column, in the CSV's order. The keys are
+    // the COLUMNS keys, so the generated CSV reads exactly like an uploaded one.
+    var MANUAL_FIELDS = [
+        { key: 'invoice',     label: 'Invoice #',   max: 40 },
+        { key: 'reference',   label: 'Reference #', max: 40 },
+        { key: 'cass',        label: 'CASS #',      max: 40 },
+        { key: 'billto',      label: 'Billto',      max: 40 },
+        { key: 'paid',        label: 'Paid amount', max: 14, num: true, placeholder: '0.00' },
+        { key: 'fee',         label: 'Fee',         max: 12, num: true, placeholder: '0.00' },
+        { key: 'paydate',     label: 'Pay date',    type: 'date' },
+        { key: 'description', label: 'Description', max: 300 }
+    ];
+    var MANUAL_SOURCE = 'Manual entry';
+    var TEMPLATE_NAME = 'remittance-template.csv';
+
+    // Per-browser memory: last tab used, and unsent manual rows (session only).
+    var TAB_KEY   = 'nbpa-tab';
+    var DRAFT_KEY = 'nbpa-manual-draft';
 
     // Where the dark/light choice is remembered, per browser.
     var THEME_KEY = 'nbpa-theme';
@@ -1300,13 +1353,61 @@ function (serverWidget, query, file, task, runtime, url) {
     }
 
     /**
-     * The drop zone. Reads the file in the browser and puts the text in a
-     * hidden field; the server never sees a file upload. Plain ES5.
+     * The first screen: the tabs, the drop zone and the template download.
+     * Reads a dropped file in the browser and puts the text in a hidden field;
+     * the server never sees a file upload. Plain ES5.
      */
     function clientUpload(cfg) {
         var root = document.getElementById('nbpa-upload');
         if (!root) return;
 
+        // ---- Tabs: Upload a file / Enter manually -----------------------
+        var tabs   = root.querySelectorAll('[data-tab]');
+        var panels = root.querySelectorAll('[data-panel]');
+
+        function showTab(id, focus) {
+            for (var i = 0; i < tabs.length; i++) {
+                var on = tabs[i].getAttribute('data-tab') === id;
+                tabs[i].setAttribute('aria-selected', on ? 'true' : 'false');
+                tabs[i].tabIndex = on ? 0 : -1;
+                if (on && focus) tabs[i].focus();
+            }
+            for (var j = 0; j < panels.length; j++) {
+                panels[j].hidden = panels[j].getAttribute('data-panel') !== id;
+            }
+            try { localStorage.setItem(cfg.tabKey, id); } catch (e) { /* private window */ }
+        }
+        window.nbpaShowTab = showTab;
+
+        for (var t = 0; t < tabs.length; t++) {
+            tabs[t].addEventListener('click', function () { showTab(this.getAttribute('data-tab')); });
+            tabs[t].addEventListener('keydown', function (e) {
+                if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+                e.preventDefault();
+                showTab(this.getAttribute('data-tab') === 'file' ? 'manual' : 'file', true);
+            });
+        }
+        var saved = null;
+        try { saved = localStorage.getItem(cfg.tabKey); } catch (e) { /* private window */ }
+        showTab(saved === 'manual' ? 'manual' : 'file');
+
+        // ---- Template download -------------------------------------------
+        // Built in the browser: the exact header row, with a BOM so Excel
+        // reads it as UTF-8. Fill it in, save as CSV, and drop it back here.
+        var tpl = root.querySelector('[data-template]');
+        if (tpl) {
+            tpl.addEventListener('click', function () {
+                var blob = new Blob(['﻿' + cfg.headerCsv + '\r\n'], { type: 'text/csv;charset=utf-8' });
+                var a = document.createElement('a');
+                a.href = URL.createObjectURL(blob);
+                a.download = cfg.templateName;
+                document.body.appendChild(a);
+                a.click();
+                setTimeout(function () { URL.revokeObjectURL(a.href); a.parentNode.removeChild(a); }, 1000);
+            });
+        }
+
+        // ---- Drop zone -----------------------------------------------------
         var zone   = root.querySelector('[data-drop]');
         var picker = root.querySelector('input[type=file]');
         var text   = root.querySelector('textarea[name=custpage_csvtext]');
@@ -1330,6 +1431,7 @@ function (serverWidget, query, file, task, runtime, url) {
         }
 
         function take(f) {
+            showTab('file');
             msg.hidden = true;
             if (!f) return;
             if (!/\.csv$/i.test(f.name)) {
@@ -1349,7 +1451,7 @@ function (serverWidget, query, file, task, runtime, url) {
                 var s;
                 try { s = new TextDecoder('utf-8', { fatal: true }).decode(rd.result); }
                 catch (e) { s = new TextDecoder('windows-1252').decode(rd.result); }
-                s = s.replace(/^\uFEFF/, '');
+                s = s.replace(/^﻿/, '');
 
                 var lines = s.split(/\r?\n/).filter(function (l) { return l.replace(/[\s,"]/g, '') !== ''; });
                 var head = (lines[0] || '').toLowerCase().replace(/[^a-z,]/g, '');
@@ -1369,8 +1471,8 @@ function (serverWidget, query, file, task, runtime, url) {
                 text.value = s;
                 name.value = f.name;
                 fname.textContent = f.name;
-                fmeta.textContent = n + ' row' + (n === 1 ? '' : 's') + ' \u00b7 ' + size(f.size) +
-                                    ' \u00b7 click or drop to replace';
+                fmeta.textContent = n + ' row' + (n === 1 ? '' : 's') + ' · ' + size(f.size) +
+                                    ' · click or drop to replace';
                 empty.hidden = true; loaded.hidden = false; zone.classList.add('is-loaded');
                 go.disabled = false;
                 go.focus();
@@ -1398,15 +1500,16 @@ function (serverWidget, query, file, task, runtime, url) {
             if (!zone.contains(e.relatedTarget)) zone.classList.remove('is-over');
         });
 
-        // Accept a drop anywhere on the page. Without this, missing the zone by
-        // an inch makes the browser open the CSV and leave NetSuite.
+        // Accept a drop anywhere on the page, on either tab. Without this,
+        // missing the zone by an inch makes the browser open the CSV and leave
+        // NetSuite.
         window.addEventListener('dragover', function (e) { e.preventDefault(); });
         window.addEventListener('drop', function (e) {
             e.preventDefault();
             zone.classList.remove('is-over');
             var files = e.dataTransfer && e.dataTransfer.files;
             if (!files || !files.length) return;
-            if (files.length > 1) { fail('Drop one remittance at a time.'); return; }
+            if (files.length > 1) { showTab('file'); fail('Drop one remittance at a time.'); return; }
             take(files[0]);
         });
 
@@ -1414,6 +1517,155 @@ function (serverWidget, query, file, task, runtime, url) {
             if (!text.value) { fail('Choose a remittance CSV first.'); return; }
             window.nbpaSubmit(go);
         });
+    }
+
+    /**
+     * Manual entry. A grid with the same columns as the CSV; Look up turns the
+     * rows into CSV text and posts it exactly as a dropped file would be, so a
+     * typed payment goes through every lookup and check an uploaded one does.
+     * Rows are kept in this tab's session storage until the payments are
+     * submitted, so going back from the review screen does not lose them.
+     * Plain ES5.
+     */
+    function clientManual(cfg) {
+        var root = document.getElementById('nbpa-manual');
+        if (!root) return;
+
+        var body  = root.querySelector('tbody');
+        var go    = root.querySelector('[data-manual-go]');
+        var msg   = root.querySelector('[data-manual-msg]');
+        var sum   = root.querySelector('[data-sum]');
+        var text  = document.querySelector('textarea[name=custpage_csvtext]');
+        var name  = document.querySelector('input[name=custpage_csvname]');
+        var F     = cfg.fields;
+
+        function fail(m) { msg.textContent = m; msg.hidden = false; }
+
+        function read(tr) {
+            var o = {}, ins = tr.querySelectorAll('[data-key]');
+            for (var i = 0; i < ins.length; i++) o[ins[i].getAttribute('data-key')] = ins[i].value.trim();
+            return o;
+        }
+        function rows() {
+            var out = [], trs = body.children;
+            for (var i = 0; i < trs.length; i++) out.push(read(trs[i]));
+            return out;
+        }
+        // Billto and Pay Date are copied into each new row, so a row holding
+        // only those is still empty: it is not sent and not counted.
+        function blank(o) {
+            for (var k in o) {
+                if (o.hasOwnProperty(k) && o[k] && k !== 'billto' && k !== 'paydate') return false;
+            }
+            return true;
+        }
+        function num(s) {
+            var n = parseFloat(String(s || '').replace(/[$,\s]/g, ''));
+            return isNaN(n) ? 0 : n;
+        }
+        function money(n) {
+            return n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        }
+
+        function update() {
+            var filled = rows().filter(function (o) { return !blank(o); });
+            var paid = 0, fee = 0;
+            filled.forEach(function (o) { paid += num(o.paid); fee += num(o.fee); });
+            sum.textContent = filled.length
+                ? filled.length + ' payment row' + (filled.length === 1 ? '' : 's') + ' · Paid ' +
+                  money(paid) + ' · Fees ' + money(fee) + ' · Cash ' + money(paid - fee)
+                : 'No rows yet';
+            try { sessionStorage.setItem(cfg.draftKey, JSON.stringify(rows())); } catch (e) { /* private */ }
+        }
+
+        function addRow(values, focus) {
+            var tr = document.createElement('tr');
+            F.forEach(function (f) {
+                var td = document.createElement('td');
+                var inp = document.createElement('input');
+                inp.className = 'nbpa-in' + (f.num ? ' num' : '');
+                inp.type = f.type || 'text';
+                inp.setAttribute('data-key', f.key);
+                inp.setAttribute('aria-label', f.label);
+                if (f.num) inp.setAttribute('inputmode', 'decimal');
+                if (f.max) inp.maxLength = f.max;
+                if (f.placeholder) inp.placeholder = f.placeholder;
+                inp.value = (values && values[f.key]) || '';
+                td.appendChild(inp);
+                tr.appendChild(td);
+            });
+            var tdx = document.createElement('td');
+            var x = document.createElement('button');
+            x.type = 'button';
+            x.className = 'nbpa-x';
+            x.setAttribute('aria-label', 'Remove this row');
+            x.title = 'Remove this row';
+            x.innerHTML = cfg.iconX;
+            tdx.appendChild(x);
+            tr.appendChild(tdx);
+            body.appendChild(tr);
+            if (focus) tr.querySelector('input').focus();
+            update();
+        }
+
+        body.addEventListener('input', function () { msg.hidden = true; update(); });
+        body.addEventListener('click', function (e) {
+            var x = e.target.closest && e.target.closest('.nbpa-x');
+            if (!x) return;
+            var tr = x.closest('tr');
+            if (body.children.length > 1) {
+                tr.parentNode.removeChild(tr);
+            } else {
+                var ins = tr.querySelectorAll('[data-key]');
+                for (var i = 0; i < ins.length; i++) ins[i].value = '';
+            }
+            update();
+        });
+
+        // A new row copies Billto and Pay Date from the one above: a remittance
+        // is usually one customer on one day.
+        root.querySelector('[data-add]').addEventListener('click', function () {
+            var all = rows(), last = all[all.length - 1] || {};
+            addRow({ billto: last.billto, paydate: last.paydate }, true);
+        });
+
+        root.querySelector('[data-clear]').addEventListener('click', function () {
+            var any = rows().some(function (o) { return !blank(o); });
+            if (any && !window.confirm('Clear every row you have entered?')) return;
+            while (body.firstChild) body.removeChild(body.firstChild);
+            msg.hidden = true;
+            addRow(null, true);
+        });
+
+        function csvCell(v) {
+            v = String(v == null ? '' : v);
+            return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+        }
+        // <input type=date> gives yyyy-mm-dd; the CSV wants M/D/YYYY.
+        function mdy(v) {
+            var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v || '');
+            return m ? parseInt(m[2], 10) + '/' + parseInt(m[3], 10) + '/' + m[1] : (v || '');
+        }
+
+        go.addEventListener('click', function () {
+            var filled = rows().filter(function (o) { return !blank(o); });
+            if (!filled.length) { fail('Enter at least one payment.'); return; }
+
+            var lines = [cfg.headerCsv];
+            filled.forEach(function (o) {
+                lines.push(F.map(function (f) {
+                    return csvCell(f.type === 'date' ? mdy(o[f.key]) : o[f.key]);
+                }).join(','));
+            });
+            text.value = lines.join('\r\n');
+            name.value = cfg.sourceName;
+            window.nbpaSubmit(go);
+        });
+
+        var draft = null;
+        try { draft = JSON.parse(sessionStorage.getItem(cfg.draftKey) || 'null'); } catch (e) { draft = null; }
+        if (draft && draft.length) draft.forEach(function (o) { addRow(o); });
+        else addRow();
     }
 
     function script(fn, cfg) {
@@ -1459,7 +1711,18 @@ function (serverWidget, query, file, task, runtime, url) {
         h.push('</div>');
         h.push('<script>' + script(clientCommon, { themeKey: THEME_KEY, nsTitle: 'Payment Application',
                                        favicon: FAVICON_PNG }) +
-               (opts.upload ? script(clientUpload, { maxBytes: MAX_CSV_BYTES, layout: EXPECTED_LAYOUT }) : '') +
+               (opts.upload
+                   ? script(clientUpload, {
+                         maxBytes: MAX_CSV_BYTES, layout: EXPECTED_LAYOUT, headerCsv: HEADER_CSV,
+                         templateName: TEMPLATE_NAME, tabKey: TAB_KEY
+                     }) +
+                     script(clientManual, {
+                         fields: MANUAL_FIELDS, headerCsv: HEADER_CSV, sourceName: MANUAL_SOURCE,
+                         draftKey: DRAFT_KEY, iconX: ICON_X
+                     })
+                   : '') +
+               // Typed rows have become payments; do not offer them again.
+               (opts.clearDraft ? 'try{sessionStorage.removeItem(' + JSON.stringify(DRAFT_KEY) + ');}catch(e){}' : '') +
                '</script>');
         return h.join('');
     }
@@ -1493,9 +1756,22 @@ function (serverWidget, query, file, task, runtime, url) {
         var body = [];
 
         body.push('<div id="nbpa-upload">');
-        if (errorMessage) body.push(alertBox(errorTitle || 'Something went wrong', errorMessage));
+        if (errorMessage) {
+            body.push('<div class="nbpa-narrow">' +
+                      alertBox(errorTitle || 'Something went wrong', errorMessage) + '</div>');
+        }
 
         body.push(
+            '<div class="nbpa-tabs" role="tablist" aria-label="How to enter payments">' +
+              '<button type="button" role="tab" id="nbpa-t-file" data-tab="file" aria-controls="nbpa-p-file" ' +
+                'aria-selected="true">Upload a file</button>' +
+              '<button type="button" role="tab" id="nbpa-t-manual" data-tab="manual" aria-controls="nbpa-p-manual" ' +
+                'aria-selected="false" tabindex="-1">Enter manually</button>' +
+            '</div>');
+
+        // ---- Upload a file
+        body.push(
+            '<div id="nbpa-p-file" class="nbpa-narrow" role="tabpanel" aria-labelledby="nbpa-t-file" data-panel="file">' +
             '<div class="nbpa-drop" data-drop tabindex="0" role="button" ' +
                 'aria-label="Drop a remittance CSV here, or press Enter to choose one">' +
               '<div data-empty>' + ICON_UPLOAD +
@@ -1507,16 +1783,50 @@ function (serverWidget, query, file, task, runtime, url) {
                 '<p class="nbpa-drop-sub" data-fmeta></p>' +
               '</div>' +
             '</div>' +
-            '<input type="file" accept=".csv,text/csv" hidden>' +
-            '<textarea name="custpage_csvtext" hidden></textarea>' +
-            '<input type="hidden" name="custpage_csvname" value="">' +
             '<p class="nbpa-help nbpa-help--error" data-msg role="alert" hidden></p>' +
             '<div class="nbpa-actions">' +
               '<button type="button" class="nbpa-btn nbpa-btn--primary" data-go data-busy="Looking up\u2026" disabled>' +
               'Look up</button>' +
+              '<button type="button" class="nbpa-btn nbpa-btn--secondary" data-template>' + ICON_DOWNLOAD +
+              'Download template</button>' +
             '</div>' +
-            '<p class="nbpa-columns">Columns: <code>' + esc(EXPECTED_LAYOUT) + '</code>. ' +
+            '<p class="nbpa-columns">Columns: <code>' + esc(EXPECTED_LAYOUT) + '</code>. Pay Date as M/D/YYYY. ' +
               'We find each invoice by Invoice # first, then Reference #, then CASS #.</p>' +
+            '</div>');
+
+        // ---- Enter manually
+        var head = MANUAL_FIELDS.map(function (f) {
+            return '<th' + (f.num ? ' class="num"' : '') + '>' + esc(f.label) + '</th>';
+        }).join('');
+        body.push(
+            '<div id="nbpa-p-manual" role="tabpanel" aria-labelledby="nbpa-t-manual" data-panel="manual" hidden>' +
+            '<div id="nbpa-manual">' +
+            '<div class="nbpa-grid nbpa-scroll"><table class="nbpa-table nbpa-entry">' +
+              '<colgroup><col style="width:11%"><col style="width:11%"><col style="width:10%">' +
+              '<col style="width:10%"><col style="width:10%"><col style="width:8%"><col style="width:12%">' +
+              '<col style="width:24%"><col style="width:4%"></colgroup>' +
+              '<thead><tr>' + head + '<th><span class="nbpa-sr">Remove</span></th></tr></thead>' +
+              '<tbody></tbody></table></div>' +
+            '<div class="nbpa-grid-foot">' +
+              '<button type="button" class="nbpa-btn nbpa-btn--ghost" data-add>' + ICON_PLUS + 'Add row</button>' +
+              '<span class="nbpa-sum" data-sum aria-live="polite"></span>' +
+            '</div>' +
+            '<p class="nbpa-help nbpa-help--error" data-manual-msg role="alert" hidden></p>' +
+            '<div class="nbpa-actions">' +
+              '<button type="button" class="nbpa-btn nbpa-btn--primary" data-manual-go ' +
+                'data-busy="Looking up\u2026">Look up</button>' +
+              '<button type="button" class="nbpa-btn nbpa-btn--ghost" data-clear>Clear all</button>' +
+            '</div>' +
+            '<p class="nbpa-columns">Each row needs Billto, Paid amount, Pay date, and an Invoice #, ' +
+              'Reference # or CASS #. A negative Paid amount is a clawback. ' +
+              'You review every row before anything is created.</p>' +
+            '</div></div>');
+
+        // Shared by both tabs: what Look up posts.
+        body.push(
+            '<input type="file" accept=".csv,text/csv" hidden>' +
+            '<textarea name="custpage_csvtext" hidden></textarea>' +
+            '<input type="hidden" name="custpage_csvname" value="">' +
             '</div>');
 
         writeHtml(context, page({
@@ -2094,6 +2404,7 @@ function (serverWidget, query, file, task, runtime, url) {
 
             writeHtml(context, page({
                 title: 'Submitted.',
+                clearDraft: true,
                 lead:  'We are creating the payments now. It usually takes a minute or two.',
                 body:  '<div class="nbpa-actions">' +
                        '<a class="nbpa-btn nbpa-btn--primary" href="' +
