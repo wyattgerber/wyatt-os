@@ -77,7 +77,7 @@ const tsv = (t) => t.map((r) => r.join('\t')).join('\r\n') + '\r\n';
   check(await page.locator('#jeb-grid input[aria-label="Line 1 Account"]').count() === 1, 'An empty grid is ready for typing on arrival');
   check(await page.locator('img.logo--light').isVisible(), 'Nussbaum logo shown in the header');
   const box = await page.locator('#jeb').boundingBox();
-  check(Math.abs(box.x - (1280 - box.x - box.width)) <= 1, 'Content is centered on the page');
+  check(Math.abs(box.x - (page.viewportSize().width - box.x - box.width)) <= 1, 'Content is centered on the page');
   await page.screenshot({ path: path.join(OUT, '1-empty.png'), fullPage: true });
   const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#jeb-template')]);
   const tpl = fs.readFileSync(await dl.path(), 'utf8').trim();
@@ -173,6 +173,7 @@ const tsv = (t) => t.map((r) => r.join('\t')).join('\r\n') + '\r\n';
   await cell(2, 'Credit').fill('250');
   await settled();
   check((await text('#jeb-s-errors b')) === '0' && (await text('#jeb-s-debit b')) === '$250.00', 'Typed lines are checked: 0 errors, $250.00');
+  check(await page.evaluate(() => { const w = document.querySelector('#jeb .gridwrap'); return w.scrollWidth <= w.clientWidth; }), 'Standard grid with resolved names fits at 1280px without scrolling sideways');
   check((await text('#jeb-grid tbody')).includes('6100 Fuel Expense'), 'Typed account shows the account it matched');
   await cell(4, 'Memo').press('Enter');
   check(await page.locator('#jeb-grid tr.line').count() === 5 && await page.evaluate(() => document.activeElement.getAttribute('aria-label')) === 'Line 5 Memo', 'Enter on the last line adds a line and moves down');
@@ -200,6 +201,16 @@ const tsv = (t) => t.map((r) => r.join('\t')).join('\r\n') + '\r\n';
   check(heads.includes('SUBSIDIARY') && heads.includes('DUE TO/FROM'), `Intercompany adds the Subsidiary and Due To/From columns (${heads.filter(Boolean).join(', ')})`);
   check((await page.locator('#jeb-sub-label').innerText()).toUpperCase() === 'ORIGINATING SUBSIDIARY', 'Subsidiary becomes Originating subsidiary');
   check(await cell(1, 'Subsidiary').getAttribute('placeholder') === 'Parent Company : NTS', 'A blank line subsidiary shows the originating one');
+  // no sideways scrolling: intercompany (the widest grid) at a laptop and a wide monitor
+  const noHScroll = () => page.evaluate(() => { const w = document.querySelector('#jeb .gridwrap'); return w.scrollWidth - w.clientWidth; });
+  for (const width of [1280, 1440, 1830]) {
+    await page.setViewportSize({ width, height: 900 });
+    const over = await noHScroll();
+    check(over <= 0, `Intercompany grid fits at ${width}px wide without scrolling sideways (overflow ${over}px)`);
+  }
+  await page.setViewportSize({ width: 1830, height: 900 });
+  await page.screenshot({ path: path.join(OUT, '6e-intercompany-wide.png') , fullPage: true });
+  await page.setViewportSize({ width: 1280, height: 900 });
   const [dl2] = await Promise.all([page.waitForEvent('download'), page.click('#jeb-template')]);
   const tpl2 = fs.readFileSync(await dl2.path(), 'utf8').trim();
   check(tpl2 === 'Subsidiary,Account,Debit,Credit,Memo,Department,Profit Center,Location,Mode,Service Type,Name,Due To/From', `Intercompany template: ${tpl2}`);

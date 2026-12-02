@@ -1255,6 +1255,17 @@ define(['N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/log', 'N/query', 'N/re
       function buildGrid() {
         const cols = columns();
         const grid = $('jeb-grid');
+        // Column widths as shares of the table, so every column fits without sideways scrolling.
+        const WEIGHT = { subsidiary: 1.3, account: 1.15, debit: 0.95, credit: 0.95, memo: 1.45, department: 1.3, name: 1.15, dueToFrom: 1.3 };
+        const fixed = { no: 3.2, status: 5, del: 2.8 }; // percent
+        const totalW = cols.reduce((t, c) => t + (WEIGHT[c.key] || 1), 0);
+        const share = 100 - fixed.no - fixed.status - fixed.del;
+        const pct = (n) => `${n.toFixed(2)}%`;
+        const colgroup = el('colgroup', null, [el('col', { style: `width:${pct(fixed.no)}` }), el('col', { style: `width:${pct(fixed.status)}` })]
+          .concat(cols.map((c) => el('col', { style: `width:${pct(share * (WEIGHT[c.key] || 1) / totalW)}` })), [el('col', { style: `width:${pct(fixed.del)}` })]));
+        const old = grid.querySelector('colgroup');
+        if (old) old.remove();
+        grid.insertBefore(colgroup, grid.tHead);
         grid.tHead.replaceChildren(el('tr', null, [el('th', { class: 'c-no', text: 'Line' }), el('th', { text: 'Status' })]
           .concat(cols.map((c) => el('th', { class: `c-${c.key}${c.key === 'debit' || c.key === 'credit' ? ' num' : ''}`, text: c.label })), [el('th', null, [el('span', { class: 'sr', text: 'Remove' })])])));
         const body = [];
@@ -1290,7 +1301,7 @@ define(['N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/log', 'N/query', 'N/re
           body.push(ui.tr, ui.issueTr);
         });
         grid.tBodies[0].replaceChildren(...body);
-        grid.tFoot.replaceChildren(el('tr', null, [el('td', { text: 'Total' }), el('td')].concat(cols.map((c) =>
+        grid.tFoot.replaceChildren(el('tr', null, [el('td', { text: 'Total', colspan: '2' })].concat(cols.map((c) =>
           el('td', { class: c.key === 'debit' || c.key === 'credit' ? 'num' : '', id: c.key === 'debit' ? 'jeb-f-debit' : c.key === 'credit' ? 'jeb-f-credit' : null })), [el('td')])));
         $('jeb-add').disabled = state.posted;
         updatePlaceholders();
@@ -1532,7 +1543,10 @@ define(['N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/log', 'N/query', 'N/re
           for (const [key, td] of Object.entries(ui.cells)) {
             td.classList.toggle('bad', bad.has(key));
             ui.inputs[key].setAttribute('aria-invalid', bad.has(key) ? 'true' : 'false');
-            ui.hints[key].textContent = l ? hintFor(key, l, row.cells[key]) : '';
+            const h = l ? hintFor(key, l, row.cells[key]) : '';
+            ui.hints[key].textContent = h;
+            if (h) ui.hints[key].title = h; else ui.hints[key].removeAttribute('title');
+            ui.inputs[key].title = ui.inputs[key].value || '';
           }
           ui.issues.replaceChildren(...issues.map((x) => el('div', null, [tag(x.level), el('span', { text: x.message })])));
           if (issues.length) ui.issueTr.removeAttribute('hidden'); else ui.issueTr.setAttribute('hidden', '');
@@ -1607,7 +1621,7 @@ define(['N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/log', 'N/query', 'N/re
   html, body { margin:0; background:var(--ground); }
   body { border-top:4px solid var(--nb-red); min-height:100vh; }
   /* everything sits in one centered column */
-  #jeb { max-width:1280px; margin:0 auto; padding:0 var(--space-5) var(--space-8);
+  #jeb { max-width:1840px; margin:0 auto; padding:0 var(--space-5) var(--space-8);
     color:var(--fg-1); font-family:var(--font-body); font-weight:400; font-size:16px; line-height:1.6; }
   body, #jeb .card, #jeb input, #jeb select, #jeb th, #jeb td { transition:background-color 220ms var(--ease), color 220ms var(--ease), border-color 220ms var(--ease); }
   #jeb *, #jeb *::before, #jeb *::after { box-sizing:border-box; }
@@ -1753,20 +1767,22 @@ define(['N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/log', 'N/query', 'N/re
   #jeb .seg input:disabled + span { opacity:.6; cursor:not-allowed; }
 
   /* the editable grid */
-  #jeb table.grid td { padding:var(--space-2) var(--space-2); }
-  #jeb table.grid th { padding:var(--space-2) var(--space-2); }
-  #jeb table.grid td.rowno { padding-top:16px; color:var(--fg-3); text-align:right; }
-  #jeb table.grid td.status { padding-top:16px; }
-  #jeb input.cell { min-height:36px; padding:6px var(--space-2); font-size:15px; width:150px; }
-  #jeb input.c-account { width:150px; }
-  #jeb input.c-debit, #jeb input.c-credit { width:120px; text-align:right; font-variant-numeric:tabular-nums; }
-  #jeb input.c-memo { width:240px; }
-  #jeb input.c-subsidiary, #jeb input.c-dueToFrom { width:190px; }
+  /* the grid fits the page: fixed layout, columns share the width (see the colgroup), cells fill their column */
+  #jeb table.grid { table-layout:fixed; width:100%; border-collapse:separate; border-spacing:0; }
+  #jeb table.grid th { padding:var(--space-2) 4px; font-size:12px; letter-spacing:.04em; line-height:1.2; white-space:normal; vertical-align:bottom; }
+  #jeb table.grid td { padding:6px 4px; }
+  #jeb table.grid tfoot td { padding:var(--space-2) 4px; white-space:nowrap; overflow:hidden; }
+  #jeb table.grid td.rowno { padding-top:14px; padding-right:6px; color:var(--fg-3); text-align:right; }
+  #jeb table.grid td.status { padding-top:14px; }
+  #jeb table.grid td.status .tag, #jeb table.grid .issues .tag { letter-spacing:.08em; }
+  #jeb input.cell { display:block; width:100%; min-width:0; min-height:34px; padding:5px 6px; font-size:14px; }
+  #jeb input.c-debit, #jeb input.c-credit { text-align:right; font-variant-numeric:tabular-nums; }
+  @media (max-width: 900px) { #jeb table.grid { min-width:900px; } } /* phones: scroll rather than crush */
   #jeb input.cell:disabled { background:var(--bg-2); color:var(--fg-2); border-color:transparent; }
   #jeb table.grid td.bad input.cell { border:2px solid var(--err); }
-  #jeb table.grid td .sub { margin-top:2px; max-width:240px; }
-  #jeb table.grid td.c-del { padding-top:12px; }
-  #jeb .iconbtn--sm { width:32px; height:32px; border-color:transparent; background:transparent; }
+  #jeb table.grid td .sub { margin-top:2px; max-width:100%; white-space:nowrap; font-size:12px; }
+  #jeb table.grid td.c-del { padding:7px 2px 0; text-align:center; }
+  #jeb .iconbtn--sm { width:28px; height:28px; border-color:transparent; background:transparent; }
   #jeb .iconbtn--sm svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round; }
   #jeb .iconbtn--sm:disabled { opacity:.3; cursor:not-allowed; }
   #jeb .gridactions { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-4); margin-top:var(--space-3); }
