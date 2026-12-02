@@ -1089,7 +1089,7 @@ define(['N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/log', 'N/query', 'N/re
         $('jeb-notready').hidden = !!BOOT.postReady;
         if (BOOT.setupMessage) $('jeb-notready').textContent = `${BOOT.setupMessage} You can still check entries.`;
         const sub = $('jeb-sub');
-        sub.append(el('option', { value: '', text: 'Choose…' }));
+        sub.append(el('option', { value: '', text: 'Choose\u2026' }));
         for (const s of BOOT.subsidiaries) sub.append(el('option', { value: s.id, text: s.name }));
         if (BOOT.subsidiaries.length === 1) sub.value = BOOT.subsidiaries[0].id;
 
@@ -1200,7 +1200,7 @@ define(['N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/log', 'N/query', 'N/re
         const n = filledCount();
         if (n && !window.confirm(`Replace the ${n} line${n === 1 ? '' : 's'} in the grid with the imported ones?`)) return;
         const seq = ++state.seq;
-        setBusy('Reading…');
+        setBusy('Reading\u2026');
         let data;
         try {
           data = await call('check', table, { kind: source.kind, name: source.name });
@@ -1409,7 +1409,7 @@ define(['N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/log', 'N/query', 'N/re
         clearTimeout(timer);
         const seq = ++state.seq;
         if (!filledCount()) { state.result = null; render(); return; }
-        setBusy('Checking…');
+        setBusy('Checking\u2026');
         try {
           const src = state.source ? { kind: state.source.kind, name: state.source.name } : null;
           const data = await call('check', gridTable(), src);
@@ -1433,7 +1433,7 @@ define(['N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/log', 'N/query', 'N/re
         const kind = r.header.type === 'intercompany' ? 'an intercompany journal entry' : 'a journal entry';
         if (!window.confirm(`Post ${kind} of ${usd(r.totals.debit)} USD (${r.counts.lines} lines) from ${r.header.subsidiary.name}, ${r.header.period.name}?`)) return;
         const seq = ++state.seq;
-        setBusy('Posting…');
+        setBusy('Posting\u2026');
         try {
           const data = await call('post', gridTable(), state.source);
           if (seq !== state.seq) return;
@@ -1513,7 +1513,7 @@ define(['N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/log', 'N/query', 'N/re
         const list = r && r.totals.bySubsidiary ? r.totals.bySubsidiary : [];
         bysub.hidden = !list.length;
         bysub.replaceChildren(...list.map((t) => el('span', { class: 'chip' + (t.debitCents === t.creditCents ? '' : ' bad') }, [
-          el('b', { text: t.name }), ` Dr ${usd(t.debit)} · Cr ${usd(t.credit)}`])));
+          el('b', { text: t.name }), ` Dr ${usd(t.debit)} \u00b7 Cr ${usd(t.credit)}`])));
 
         if (r) for (const i of r.issues) msgs.append(el('li', { class: i.level }, [tag(i.level), el('span', { text: i.message })]));
         if (r && r.ok && !state.posted) msgs.append(el('li', { class: 'ok' }, [tag('ok'), el('span', { text: BOOT.postReady ? 'Every check passed. Review the lines, then post.' : 'Every check passed. Posting is off until setup is finished.' })]));
