@@ -29,7 +29,7 @@ function fakeQuery(state) {
 }
 
 function createSuitelet(opts = {}) {
-  const state = { queries: [], files: [], deleted: [], records: [], attached: [], logs: [], posted: {}, nextId: 9001, failSave: null, failAttach: false };
+  const state = { searches: [], queries: [], files: [], deleted: [], records: [], attached: [], logs: [], posted: {}, nextId: 9001, failSave: null, failAttach: false };
   const stubs = {
     'N/query': fakeQuery(state),
     'N/ui/serverWidget': {
@@ -38,11 +38,6 @@ function createSuitelet(opts = {}) {
     },
     'N/file': {
       Type: { CSV: 'CSV', PLAINTEXT: 'PLAINTEXT', EXCEL: 'EXCEL' },
-      // Only the optional fonts are ever loaded by path; opts.fonts lists the ones "uploaded".
-      load: ({ id }) => {
-        if (!(opts.fonts || []).some((f) => id.endsWith(f))) { const e = new Error('That record does not exist.'); e.name = 'RCRD_DSNT_EXIST'; throw e; }
-        return { url: `/core/media/media.nl?id=${encodeURIComponent(id)}` };
-      },
       create: (spec) => ({ save: () => { const id = String(500 + state.files.length); state.files.push({ id, ...spec }); return id; } }),
       delete: ({ id }) => state.deleted.push(String(id)),
     },
@@ -71,13 +66,28 @@ function createSuitelet(opts = {}) {
       },
       attach: ({ record, to }) => { if (state.failAttach) throw new Error('attach refused'); state.attached.push({ file: record.id, to: to.id }); },
     },
-    'N/search': { Type: { JOURNAL_ENTRY: 'journalentry' }, lookupFields: ({ id }) => ({ tranid: 'JE' + id }) },
+    'N/search': {
+      Type: { JOURNAL_ENTRY: 'journalentry', FOLDER: 'folder' },
+      lookupFields: ({ id }) => ({ tranid: 'JE' + id }),
+      // Folder search by name -> opts.folders (default: one "Journal Entry Module" folder, id 42).
+      // File search in a folder -> the font files listed in opts.fonts.
+      create: ({ type, filters }) => {
+        state.searches.push({ type, filters });
+        let rows = [];
+        if (type === 'folder') rows = (opts.folders || [{ id: '42', name: 'Journal Entry Module' }]).filter((f) => f.name === filters[0][2]);
+        if (type === 'file') {
+          const wanted = filters[2].filter(Array.isArray).map((f) => f[2]);
+          rows = (opts.fonts || []).filter((n) => wanted.includes(n)).map((n) => ({ id: n, name: n, url: `/core/media/media.nl?id=${n}` }));
+        }
+        const results = rows.map((r) => ({ id: r.id, getValue: (c) => r[c] }));
+        return { run: () => ({ getRange: ({ start, end }) => results.slice(start, end), each: (fn) => { for (const r of results) if (!fn(r)) break; } }) };
+      },
+    },
     'N/url': { resolveRecord: ({ recordId }) => `/app/accounting/transactions/journal.nl?id=${recordId}` },
     'N/format': { Type: { DATETIMETZ: 'datetimetz' }, format: () => '11/30/2026 4:05 pm CST' },
   };
   const { suitelet: sl, lib } = loadSuitelet(stubs);
   const config = lib.CONFIG;
-  if (opts.folder !== null) config.SOURCE_FOLDER_ID = opts.folder || '42';
 
   /** GET: returns the HTML the form would show. */
   function get() {

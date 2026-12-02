@@ -46,9 +46,9 @@ test('one file: the script returns only its entry point, and the page carries it
 test('fonts: only the uploaded Univers files are referenced', () => {
   const none = createSuitelet().get().html;
   assert.doesNotMatch(none, /@font-face/);
-  const some = createSuitelet({ fonts: ['UniversLTPro-BoldCond.ttf', 'UniversLTPro-55Roman.ttf'] }).get().html;
+  const some = createSuitelet({ fonts: ['UniversLTPro-BoldCond.ttf', 'UniversLTPro-55Roman.ttf', 'other.ttf'] }).get().html;
   assert.equal((some.match(/@font-face/g) || []).length, 2);
-  assert.match(some, /font-family:"Univers LT Pro Cond";src:url\("\/core\/media\/media\.nl\?id=SuiteScripts%2FJEBuilder%2Ffonts%2FUniversLTPro-BoldCond\.ttf"\)/);
+  assert.match(some, /font-family:"Univers LT Pro Cond";src:url\("\/core\/media\/media\.nl\?id=UniversLTPro-BoldCond\.ttf"\)/);
 });
 
 test('POST without the X-JEB header is refused (CSRF guard); bad JSON and unknown actions are 400', () => {
@@ -130,13 +130,30 @@ test('a failed attach keeps the JE and warns with the file ID', () => {
   assert.match(res.posted.warnings[0], /File Cabinet ID 500\) could not be attached/);
 });
 
-test('posting is refused until the source folder is configured; checks still work', () => {
-  const sl = createSuitelet({ folder: null });
-  assert.equal(sl.post(body('check')).result.ok, true);
-  const res = sl.post(body('post'));
+test('the "Journal Entry Module" folder is found by name; posting is refused without exactly one', () => {
+  const ok = createSuitelet();
+  const boot = JSON.parse(/window\.JEB_BOOT = (\{.*?\});<\/script>/s.exec(ok.get().html)[1]);
+  assert.equal(boot.postReady, true);
+  assert.equal(boot.setupMessage, '');
+  assert.deepEqual(ok.state.searches[0], { type: 'folder', filters: [['name', 'is', 'Journal Entry Module']] });
+
+  const none = createSuitelet({ folders: [] });
+  const noneBoot = JSON.parse(/window\.JEB_BOOT = (\{.*?\});<\/script>/s.exec(none.get().html)[1]);
+  assert.equal(noneBoot.postReady, false);
+  assert.match(noneBoot.setupMessage, /no File Cabinet folder named "Journal Entry Module"/);
+  assert.equal(none.post(body('check')).result.ok, true); // checks still work
+  const res = none.post(body('post'));
   assert.equal(res.status, 400);
-  assert.match(res.error, /SOURCE_FOLDER_ID/);
-  assert.equal(sl.state.records.length, 0);
+  assert.match(res.error, /no File Cabinet folder named "Journal Entry Module".*Nothing was posted/);
+  assert.equal(none.state.records.length + none.state.files.length, 0);
+
+  const two = createSuitelet({ folders: [{ id: '1', name: 'Journal Entry Module' }, { id: '2', name: 'Journal Entry Module' }] });
+  assert.match(two.post(body('post')).error, /more than one File Cabinet folder/);
+
+  const override = createSuitelet({ folders: [] });
+  override.config.SOURCE_FOLDER_ID = 77;
+  assert.equal(override.post(body('post')).posted.id, '9001');
+  assert.equal(override.state.files[0].folder, '77');
 });
 
 test('source files: XLSX travels base64, wrong encodings and other types are refused', () => {

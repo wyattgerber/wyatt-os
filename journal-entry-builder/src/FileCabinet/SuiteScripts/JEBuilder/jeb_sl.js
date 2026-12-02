@@ -29,13 +29,13 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
     // ============================================================== CONFIG
     // Items marked CONFIRM are assumptions that have not been checked against the account yet.
     const CONFIG = {
-      // File Cabinet folder (internal ID) where each upload's source file is saved and then attached to the JE.
-      // Posting is refused until this is set: every JE must carry its source file. CONFIRM: create the folder.
-      SOURCE_FOLDER_ID: null,
+      // The File Cabinet folder for this module, found by its NAME (no internal ID needed). Each upload's source
+      // file is saved here and attached to its JE, and the optional Univers fonts are read from here.
+      // Posting is off until exactly one folder with this name exists: every JE must carry its source file.
+      MODULE_FOLDER: 'Journal Entry Module',
 
-      // Optional: File Cabinet folder holding the Univers LT Pro fonts (path, no leading slash). Missing files are
-      // skipped and the page uses Arial Narrow / Helvetica Neue instead.
-      FONT_DIR: 'SuiteScripts/JEBuilder/fonts/',
+      // Optional: save source files in a different folder instead (its internal ID, e.g. a restricted subfolder).
+      SOURCE_FOLDER_ID: null,
 
       // Every amount is US dollars: lines are posted in the subsidiary's currency, which is USD for all of ours.
       CURRENCY: 'USD',
@@ -685,16 +685,16 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
        * @param user    { id, name, email }
        * @returns { id, tranid, url, fileId, warnings: [] }
        */
-      function postEntry(result, src, user) {
+      function postEntry(result, src, user, folderId) {
         if (!result.ok) throw new PostError('The entry has errors; nothing was posted.');
-        if (!config.SOURCE_FOLDER_ID) throw new PostError('JE Builder is not fully set up: an admin must set SOURCE_FOLDER_ID in CONFIG at the top of jeb_sl.js. Nothing was posted.');
+        if (!folderId) throw new PostError('JE Builder has no folder for source files. Nothing was posted.');
         const warnings = [];
         const at = format.format({ value: new Date(), type: format.Type.DATETIMETZ });
         const plan = core.buildRecordPlan(result, config, { user: user.name, at, source: src.kind === 'paste' ? 'pasted' : src.name });
 
         // 1) source file
         const spec = sourceFile(src, result.header.externalId);
-        const f = file.create({ name: spec.name, fileType: spec.fileType, contents: spec.contents, folder: config.SOURCE_FOLDER_ID, description: `JE Builder source, ${user.name}, ${at}` });
+        const f = file.create({ name: spec.name, fileType: spec.fileType, contents: spec.contents, folder: folderId, description: `JE Builder source, ${user.name}, ${at}` });
         const fileId = f.save();
 
         // 2) journal entry, all lines in one save: NetSuite creates it whole or not at all
@@ -984,6 +984,7 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
       function init() {
         setupSettings();
         $('jeb-notready').hidden = !!BOOT.postReady;
+        if (BOOT.setupMessage) $('jeb-notready').textContent = `${BOOT.setupMessage} You can still check entries.`;
         const sub = $('jeb-sub');
         sub.append(el('option', { value: '', text: 'Choose\u2026' }));
         for (const s of BOOT.subsidiaries) sub.append(el('option', { value: s.id, text: s.name }));
@@ -1488,7 +1489,7 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
       </fieldset>
     </div>
   </div>
-  <div id="jeb-notready" class="info" hidden>Checks work, but posting is off until an admin sets the source-file folder (SOURCE_FOLDER_ID at the top of jeb_sl.js).</div>
+  <div id="jeb-notready" class="info" hidden>Posting is off until the module folder is set up. You can still check entries.</div>
 
   <section class="card" aria-labelledby="jeb-h-header">
     <p class="overline">Step 1</p>
@@ -1561,15 +1562,36 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
       ['Univers LT Pro Cond', 'UniversLTPro-Condensed.ttf', 400], ['Univers LT Pro Cond', 'UniversLTPro-BoldCond.ttf', 700],
       ['Univers LT Pro', 'UniversLTPro-55Roman.ttf', 400],
     ];
-    function fontFaces() {
-      const rules = [];
-      for (const [family, name, weight] of FONTS) {
-        try {
-          const f = file.load({ id: config.FONT_DIR + name });
-          if (f.url) rules.push(`@font-face{font-family:"${family}";src:url("${f.url}") format("truetype");font-weight:${weight};font-style:normal;font-display:swap}`);
-        } catch (e) { /* not uploaded: fallback fonts */ }
+    /** The module folder's internal ID, found by name: { id } or { error } (none, or more than one, with that name). */
+    function moduleFolder() {
+      const hits = search.create({ type: search.Type.FOLDER, filters: [['name', 'is', config.MODULE_FOLDER]], columns: ['internalid'] })
+        .run().getRange({ start: 0, end: 2 });
+      if (hits.length === 1) return { id: String(hits[0].id) };
+      return { error: hits.length
+        ? `Posting is off: more than one File Cabinet folder is named "${config.MODULE_FOLDER}". Rename one, or set SOURCE_FOLDER_ID at the top of the script.`
+        : `Posting is off: there is no File Cabinet folder named "${config.MODULE_FOLDER}" that you can see.` };
+    }
+
+    /** Where source files go: SOURCE_FOLDER_ID when set, else the module folder. */
+    function sourceFolder(mod) {
+      return config.SOURCE_FOLDER_ID ? { id: String(config.SOURCE_FOLDER_ID) } : mod;
+    }
+
+    /** @font-face rules for whichever Univers files are in the module folder (none: fallback fonts). */
+    function fontFaces(folderId) {
+      if (!folderId) return '';
+      try {
+        const nameFilter = [];
+        FONTS.forEach(([, name], i) => { if (i) nameFilter.push('OR'); nameFilter.push(['name', 'is', name]); });
+        const urls = {};
+        search.create({ type: 'file', filters: [['folder', 'anyof', folderId], 'AND', nameFilter], columns: ['name', 'url'] })
+          .run().each((r) => { urls[r.getValue('name')] = r.getValue('url'); return true; });
+        const rules = FONTS.filter(([, name]) => urls[name]).map(([family, name, weight]) =>
+          `@font-face{font-family:"${family}";src:url("${urls[name]}") format("truetype");font-weight:${weight};font-style:normal;font-display:swap}`);
+        return rules.length ? `<style>${rules.join('')}</style>` : '';
+      } catch (e) {
+        return ''; // fonts are optional
       }
-      return rules.length ? `<style>${rules.join('')}</style>` : '';
     }
 
     function currentUser() {
@@ -1591,6 +1613,8 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
 
     function page(context) {
       const resolver = lookup.createResolver();
+      const mod = moduleFolder();
+      const src = sourceFolder(mod);
       const boot = {
         user: currentUser().name,
         columns: core.columnSpec(config),
@@ -1598,11 +1622,12 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
         periods: resolver.periods().filter((p) => !p.isinactive).map((p) => ({ id: p.id, name: p.periodname, start: p.startdate, end: p.enddate, closed: p.closed || p.alllocked, adjust: p.isadjust })),
         maxLines: config.MAX_LINES,
         maxSourceBytes: config.MAX_SOURCE_BYTES,
-        postReady: !!config.SOURCE_FOLDER_ID,
+        postReady: !!src.id,
+        setupMessage: src.error || '',
       };
       // The browser code lives in this file as real functions; their source text is copied into the page.
       const scripts = [`window.JEBParse = (${jebParse.toString()})();`, `(${jebPage.toString()})();`];
-      const html = core.renderPage(PAGE_HTML, scripts, boot, fontFaces());
+      const html = core.renderPage(PAGE_HTML, scripts, boot, fontFaces(mod.id));
       const form = serverWidget.createForm({ title: 'Journal Entry Builder' });
       form.addField({ id: 'custpage_jeb', type: serverWidget.FieldType.INLINEHTML, label: ' ' }).defaultValue = html;
       context.response.writePage(form);
@@ -1624,7 +1649,9 @@ define(['N/ui/serverWidget', 'N/file', 'N/runtime', 'N/crypto', 'N/encode', 'N/l
         const input = core.normalizeInput(body, config);
         const result = core.checkEntry(input, lookup.createResolver(), { config, hash: sha256Hex });
         if (action === 'check' || !result.ok) return sendJson(context.response, 200, { result, posted: null });
-        const posted = jebPost.postEntry(result, body.source, user);
+        const folder = sourceFolder(moduleFolder());
+        if (!folder.id) throw new jebPost.PostError(`${folder.error} Nothing was posted.`);
+        const posted = jebPost.postEntry(result, body.source, user, folder.id);
         return sendJson(context.response, 200, { result, posted });
       } catch (e) {
         if (e instanceof core.BadInput || e instanceof jebPost.PostError) return sendJson(context.response, 400, { error: e.message });

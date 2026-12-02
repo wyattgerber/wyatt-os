@@ -35,7 +35,7 @@ Everything NetSuite needs is **one file**, `src/FileCabinet/SuiteScripts/JEBuild
 
 | Section | What |
 | --- | --- |
-| `CONFIG` | **The only part an admin edits:** source folder, font folder, dimension field IDs, required-dimension rules, limits |
+| `CONFIG` | **The only part an admin edits:** module folder name, dimension field IDs, required-dimension rules, limits |
 | `core` | **All rules live here.** Column mapping, amounts, matching by stable key, every check, the record plan, page render. Pure JS with no `N/` modules |
 | `lookup` | SuiteQL resolver: one query per kind per request, bound parameters only |
 | `jebPost` | Saves the source file, then the JE (`isDynamic: false`, one `save()`), then attaches the file. Deletes the file if the JE save fails |
@@ -63,10 +63,10 @@ npm run preview   # needs Playwright; writes preview/out/*.png and findings.txt
 
 ## Install in the NetSuite sandbox
 
-1. **Settings first:** in the `CONFIG` block at the top of `jeb_sl.js`, set `SOURCE_FOLDER_ID` to the internal ID of a File Cabinet folder for uploaded sources (for example `JE Builder Sources`, restricted to accounting). Until this is set, checks work but posting is switched off, and the page says so.
+1. **Folder:** the File Cabinet folder **Journal Entry Module** (`MODULE_FOLDER` in `CONFIG`) is found by name, so no internal ID is needed. Source files are saved there and attached to each JE, and the optional fonts are read from there. If no folder, or more than one, has that name, checks still work but posting is off and the page says why. To keep source files elsewhere (for example a restricted subfolder), set `SOURCE_FOLDER_ID`.
 2. **Service Type:** run `netsuite-excel/scripts/Probe-Segments.ps1`, then set the Service Type `field` (`cseg_...`) and `table` (`customrecord_cseg_...`) in the same `CONFIG` block. Until then, a Service Type value is an error. It is never silently dropped.
-3. **Upload one file:** `jeb_sl.js` to the File Cabinet (any folder, for example `SuiteScripts/JEBuilder/`).
-   **Fonts (optional):** upload three Univers LT Pro files from the Nussbaum design system to `SuiteScripts/JEBuilder/fonts/` (or change `FONT_DIR`): `UniversLTPro-Condensed.ttf`, `UniversLTPro-BoldCond.ttf` and `UniversLTPro-55Roman.ttf`. The page uses whichever are there and falls back to Arial Narrow and Helvetica Neue for the rest. The fonts are licensed for internal use only, so they are never committed to this repo.
+3. **Upload one file:** `jeb_sl.js` into **Journal Entry Module**.
+   **Fonts (optional):** upload three Univers LT Pro files from the Nussbaum design system into the same folder: `UniversLTPro-Condensed.ttf`, `UniversLTPro-BoldCond.ttf` and `UniversLTPro-55Roman.ttf`. The page uses whichever are there and falls back to Arial Narrow and Helvetica Neue for the rest. The fonts are licensed for internal use only, so they are never committed to this repo.
 4. **Script record:** Customization → Scripting → Scripts → New → `jeb_sl.js` (Suitelet). Deployment: status *Testing* first, **leave "Execute As Role" blank** (so it runs as the user, NetSuite's permissions apply and *Created By* is the real person), audience = the accounting roles, then add a menu link (Transactions → Financial).
 5. **Role permissions** for users: Make Journal Entry (Create), Documents and Files (Create), plus View on Accounts, Accounting Periods, Subsidiaries, Departments, Classes, Locations, the Mode/Service Type segments, Customers and Vendors (for Name lookups).
 6. **First sandbox run, in order:** (a) open the page and confirm the subsidiary and period dropdowns fill; (b) paste the tests' sample lines and click **Check again**. Any *Unverified* column that is wrong surfaces here as a script error in the execution log. (c) Post a small JE and confirm the lines, Mode, memo stamp, external ID and attached file on the record. (d) Paste the same lines again and confirm the duplicate guard blocks them.

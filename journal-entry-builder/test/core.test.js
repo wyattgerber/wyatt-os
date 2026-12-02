@@ -6,7 +6,7 @@ const { fixtureResolver } = require('./fixtures');
 
 const { lib } = createSuitelet();
 const core = lib.core;
-const config = { ...lib.CONFIG, SOURCE_FOLDER_ID: '42' };
+const config = lib.CONFIG;
 const hash = (t) => crypto.createHash('sha256').update(t, 'utf8').digest('hex');
 
 const HEAD = ['Account', 'Debit', 'Credit', 'Memo', 'Department', 'Profit Center', 'Location', 'Mode', 'Name'];
