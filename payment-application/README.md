@@ -12,7 +12,17 @@ The NetSuite Suitelet AR uses to apply customer remittances, plus the Map/Reduce
 The first screen has two tabs:
 
 - **Upload a file.** Drop the remittance CSV, or click to choose one. **Download template** saves `remittance-template.csv` with the exact header row. Fill it in, save it as CSV, and drop it back.
-- **Enter manually.** Type payments into a grid with the same columns. Each new row copies Billto and Pay Date from the row above, and a running total shows paid, fees and cash. **Look up** sends the rows through the same review screen as a file, so every lookup and check applies. Typed rows are kept for the browser tab's session, so going back from review doesn't lose them. They're cleared once the payments are submitted. A row with nothing but Billto and Pay Date is treated as empty.
+- **Enter manually.** A grid where Billto, Invoice #, Reference # and CASS # are search-as-you-type dropdowns:
+  - The invoice dropdowns offer only **open NTS invoices** (status Open, balance above zero). Billto offers only active customers who have one.
+  - Picking an invoice from any of the three columns fills in the other two numbers, the Billto, and the open balance as the Paid amount. You can change the amount.
+  - Pick a Billto first to see only that customer's open invoices. Changing the Billto clears an invoice that doesn't belong to it, so an invoice can't be paid under the wrong customer.
+  - A row can't be sent until its invoice was picked from the list. Free text is outlined in red and stops Look up with a message naming the row. Duplicate invoices, missing amounts and dates, and fees above the amount are caught the same way.
+  - Negative amounts (clawbacks) aren't accepted here, because clawbacks apply to paid invoices. Use a file for those.
+  - Look up sends the picked invoice's internal id, so the match is exact. The review screen still re-checks every row against live data.
+  - Each new row copies Billto and Pay Date from the row above, and a running total shows paid, fees and cash.
+  - Rows are kept for the browser tab's session, so going back from review doesn't lose them. They clear once the payments are submitted.
+
+  The dropdowns call the Suitelet itself (`?action=suggest`), at about 10 governance units per search.
 
 ## The remittance CSV
 
