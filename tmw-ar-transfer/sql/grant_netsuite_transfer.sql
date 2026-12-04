@@ -1,6 +1,9 @@
 /*
-    Permissions for the TMW -> NetSuite transfer (Send-TmwInvoices.ps1).
+    PRODUCTION permissions for the TMW -> NetSuite transfer (Send-TmwInvoices.ps1).
+    (Dev uses grant_netsuite_transfer_dev.sql, which grants to public.)
     Run by IT (needs permission to create roles and grant). Safe to re-run.
+    If an existing AR role should run the transfer, grant the three procedures to that role instead of
+    creating NetSuiteTransfer.
 
     Anyone who runs the Transfer button needs EXECUTE on these three procedures - nothing else.
     The procedures and tables are all owned by dbo, so EXECUTE alone covers the reads and the XFR update

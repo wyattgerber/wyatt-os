@@ -125,7 +125,8 @@ IT's older `usp_GetInvoiceForNetSuite` / `usp_GetInvoiceDetailForNetSuite` are n
 4. Production cutover: `$SqlServer` -> production TMW, Production 1Password item, run shortcut with
    `-Environment Production` (requires typing PRODUCTION today in non-button runs).
 5. IT: review and deploy the three `sql\` procs on ds-dev1 (then production), GRANT EXECUTE to a role for the
-   script's users; switch `$TmwSqlMode` to `'Procedures'`, test, then delete the inline SQL from the script.
+   script's users (dev: `grant_netsuite_transfer_dev.sql` grants to public; production: `grant_netsuite_transfer.sql`,
+   to the AR role - not public); switch `$TmwSqlMode` to `'Procedures'`, test, then delete the inline SQL from the script.
    Later the read proc can be exposed through the Nussbaum Data API (`$TmwSource = 'Api'`, the org standard).
 6. Future: bring over pieces, weight, miles.
 7. Register the automation in RedZone (document-automation skill).
