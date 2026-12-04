@@ -89,8 +89,8 @@ $TmwSource = 'Sql'
 #   - invoice lines to send      (read)
 #   - company for a new customer (read)
 #   - mark an invoice XFR        (write)
-$TmwSqlMode  = 'Tables'     # 'Procedures' = call the three procedures below (switch once IT deploys them on $SqlServer)
-                            # 'Tables'     = run the same SQL inline (fallback until then; delete once Procedures is live)
+$TmwSqlMode  = 'Procedures' # 'Procedures' = call the three ns.* procedures below (deployed on ds-dev1; production needs them too)
+                            # 'Tables'     = run the same SQL inline (fallback; delete once Procedures is proven)
 $SqlServer   = 'ds-dev1'    # IT's script points here; confirm the right server with IT before production
 $SqlDatabase = 'TMW'
 $SqlInvoiceLinesProcedure    = 'ns.usp_GetInvoiceLinesForNetSuite'        # @InvoiceNumber/@Status1/@Status2/@After -> one row per line
