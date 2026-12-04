@@ -93,9 +93,9 @@ $TmwSqlMode  = 'Tables'     # 'Procedures' = call the three procedures below (sw
                             # 'Tables'     = run the same SQL inline (fallback until then; delete once Procedures is live)
 $SqlServer   = 'ds-dev1'    # IT's script points here; confirm the right server with IT before production
 $SqlDatabase = 'TMW'
-$SqlInvoiceLinesProcedure    = 'dbo.usp_GetInvoiceLinesForNetSuite'        # @InvoiceNumber/@Status1/@Status2/@After -> one row per line
-$SqlCompanyProcedure         = 'dbo.usp_GetCompanyForNetSuite'             # @CompanyId -> 0 or 1 company row
-$SqlMarkTransferredProcedure = 'dbo.usp_MarkInvoiceTransferredToNetSuite'  # @InvoiceNumber/@NetSuiteId -> RowsUpdated
+$SqlInvoiceLinesProcedure    = 'ns.usp_GetInvoiceLinesForNetSuite'        # @InvoiceNumber/@Status1/@Status2/@After -> one row per line
+$SqlCompanyProcedure         = 'ns.usp_GetCompanyForNetSuite'             # @CompanyId -> 0 or 1 company row
+$SqlMarkTransferredProcedure = 'ns.usp_MarkInvoiceTransferredToNetSuite'  # @InvoiceNumber/@NetSuiteId -> RowsUpdated
 # Only invoices / credits in this TMW status are sent (invoiceheader.ivh_invoicestatus).
 # The Transfer button sends every one of them that isn't in NetSuite yet - no dates involved.
 # The test launcher additionally limits to printed/updated on or after the picked date.
@@ -423,7 +423,7 @@ function ConvertFrom-SqlValue($Value) {
     return "$Value".Trim()
 }
 
-# TMW invoice lines: dbo.usp_GetInvoiceLinesForNetSuite ('Procedures') or the same query inline ('Tables').
+# TMW invoice lines: ns.usp_GetInvoiceLinesForNetSuite ('Procedures') or the same query inline ('Tables').
 # Column names confirmed from orders 1000134 / 1000178:
 #   invoiceheader  -> invoice number, apply-to, bill-to, bill date, BL#, rev type (Service Type), revtype2 (Profit Center)
 #   orderheader    -> trailer type (Mode)
@@ -524,7 +524,7 @@ function Update-TmwTransferred {
     try {
         foreach ($r in $targets) {
             try {
-                # dbo.usp_MarkInvoiceTransferredToNetSuite ('Procedures') or the same UPDATE inline ('Tables').
+                # ns.usp_MarkInvoiceTransferredToNetSuite ('Procedures') or the same UPDATE inline ('Tables').
                 # Inline SQL ignores @NetSuiteId; the procedure accepts it for later use.
                 $out = Invoke-TmwProcedureOrText $conn $SqlMarkTransferredProcedure $SqlMarkTransferredText @{
                     '@InvoiceNumber' = @([System.Data.SqlDbType]::VarChar, 12, $r.InvoiceNumber)
@@ -548,7 +548,7 @@ function Get-TmwCompanies([string[]]$CompanyIds) {
     $conn = New-TmwConnection
     $rows = [System.Collections.Generic.List[System.Data.DataRow]]::new()
     try {
-        # dbo.usp_GetCompanyForNetSuite ('Procedures') or the same query inline ('Tables'), one bill-to at a time
+        # ns.usp_GetCompanyForNetSuite ('Procedures') or the same query inline ('Tables'), one bill-to at a time
         foreach ($id in $ids) {
             $table = Invoke-TmwProcedureOrText $conn $SqlCompanyProcedure @"
 SELECT c.cmp_id, c.cmp_name, c.cmp_address1, c.cmp_address2, c.cmp_address3,

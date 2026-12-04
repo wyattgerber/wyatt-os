@@ -1,14 +1,14 @@
 /*
-    dbo.usp_GetInvoiceLinesForNetSuite
+    ns.usp_GetInvoiceLinesForNetSuite
     -----------------------------------
     Used by Send-TmwInvoices.ps1 (TMW -> NetSuite invoice / credit memo transfer).
     Returns ONE ROW PER CHARGE LINE for every TMW invoice / credit memo to send, with the header
     values repeated on each line. Zero-dollar lines are returned too; the script skips them.
 
     Two ways to call it:
-      EXEC dbo.usp_GetInvoiceLinesForNetSuite @InvoiceNumber = '1000178B';      -- one invoice, any status
-      EXEC dbo.usp_GetInvoiceLinesForNetSuite;                                   -- everything in PRN (Transfer button)
-      EXEC dbo.usp_GetInvoiceLinesForNetSuite @After = '2026-12-01';             -- PRN, printed/updated on/after a date
+      EXEC ns.usp_GetInvoiceLinesForNetSuite @InvoiceNumber = '1000178B';      -- one invoice, any status
+      EXEC ns.usp_GetInvoiceLinesForNetSuite;                                   -- everything in PRN (Transfer button)
+      EXEC ns.usp_GetInvoiceLinesForNetSuite @After = '2026-12-01';             -- PRN, printed/updated on/after a date
 
     Parameters
       @InvoiceNumber  One invoice number. When set, status and date filters are ignored.
@@ -23,8 +23,9 @@
 
     Read-only. Safe to run any time.
     CREATE OR ALTER (SQL Server 2016 SP1+): redeploying keeps existing GRANTs.
+    Needs schema ns (create_schema_ns.sql, owned by dbo).
 */
-CREATE OR ALTER PROCEDURE dbo.usp_GetInvoiceLinesForNetSuite
+CREATE OR ALTER PROCEDURE ns.usp_GetInvoiceLinesForNetSuite
     @InvoiceNumber varchar(12) = NULL,
     @Status1       varchar(6)  = 'PRN',
     @Status2       varchar(6)  = NULL,
@@ -75,5 +76,4 @@ BEGIN
 END
 GO
 
--- Permissions (IT): the script's users need EXECUTE only - no SELECT on the tables.
--- GRANT EXECUTE ON dbo.usp_GetInvoiceLinesForNetSuite TO [<role or AD group>];
+-- Permissions: granted once for the whole ns schema (grant_netsuite_transfer*.sql), not per procedure.

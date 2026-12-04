@@ -11,12 +11,12 @@ and don't change behavior beyond what I ask.
   `pwsh -NoProfile -WindowStyle Hidden -File "...\Send-TmwInvoices.ps1" -Hidden` (no console; pop-ups only).
 - `Transfer TMW Invoices details.cmd` - same run with a visible console (troubleshooting).
 - `Create-TransferShortcut.ps1` - one-time: creates the .lnk on the desktop and in the script folder.
-- `sql\` - the three stored procedures every TMW read/write goes through (not deployed yet; until IT deploys them,
+- `sql\` - the three stored procedures (schema `ns`, owned by dbo; `create_schema_ns.sql`) every TMW read/write goes through (not deployed yet; until IT deploys them,
   `$TmwSqlMode = 'Tables'` runs the identical SQL inline). Supersedes the old `mark_tmw_invoice_transferred.sql` draft.
   - `usp_GetInvoiceLinesForNetSuite` - one row per charge line to send (`@InvoiceNumber` / `@Status1` / `@Status2` / `@After`).
   - `usp_GetCompanyForNetSuite` - one `dbo.company` row for a new customer (`@CompanyId`).
   - `usp_MarkInvoiceTransferredToNetSuite` - PRN -> XFR (`@InvoiceNumber`, `@NetSuiteId`), returns `RowsUpdated`.
-  Users need only EXECUTE on these three (no table permissions).
+  Users need only EXECUTE on schema `ns` (no table permissions).
 - Runtime output: `TMW_NetSuite_Errors_<yyyyMMdd_HHmmss>.log` next to the script (only when something goes wrong);
   results CSV in `%OneDriveCommercial%\Documents\Automations\TMW Invoices`; HTML summary email via Outlook COM.
 
@@ -124,7 +124,7 @@ IT's older `usp_GetInvoiceForNetSuite` / `usp_GetInvoiceDetailForNetSuite` are n
 3. IT: revoke the RSA private key that was hardcoded in IT's original TMTTransfer script.
 4. Production cutover: `$SqlServer` -> production TMW, Production 1Password item, run shortcut with
    `-Environment Production` (requires typing PRODUCTION today in non-button runs).
-5. IT: review and deploy the three `sql\` procs on ds-dev1 (then production), GRANT EXECUTE to a role for the
+5. IT: review and deploy the three `sql\` procs on ds-dev1 (then production), GRANT EXECUTE ON SCHEMA::ns to a role for the
    script's users (dev: `grant_netsuite_transfer_dev.sql` grants to public; production: `grant_netsuite_transfer.sql`,
    to the AR role - not public); switch `$TmwSqlMode` to `'Procedures'`, test, then delete the inline SQL from the script.
    Later the read proc can be exposed through the Nussbaum Data API (`$TmwSource = 'Api'`, the org standard).

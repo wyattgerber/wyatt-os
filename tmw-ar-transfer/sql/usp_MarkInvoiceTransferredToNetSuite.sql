@@ -1,11 +1,11 @@
 /*
-    dbo.usp_MarkInvoiceTransferredToNetSuite
+    ns.usp_MarkInvoiceTransferredToNetSuite
     ----------------------------------------
     Used by Send-TmwInvoices.ps1 after an invoice / credit memo is confirmed in NetSuite.
     Moves it from PRN to XFR so it leaves the Transfer queue. Replaces the draft
     mark_tmw_invoice_transferred.sql and the UPDATE the script runs inline today (same statement).
 
-      EXEC dbo.usp_MarkInvoiceTransferredToNetSuite @InvoiceNumber = '1000178B', @NetSuiteId = '12345';
+      EXEC ns.usp_MarkInvoiceTransferredToNetSuite @InvoiceNumber = '1000178B', @NetSuiteId = '12345';
 
     Only a row still in PRN changes, so calling it twice does nothing extra.
     Returns one row: RowsUpdated (1 = set to XFR now, 0 = wasn't PRN / not found).
@@ -15,8 +15,9 @@
     whether the NetSuite internal ID should be kept on the TMW invoice - then add it here, not in the script.
 
     CREATE OR ALTER (SQL Server 2016 SP1+): redeploying keeps existing GRANTs.
+    Needs schema ns (create_schema_ns.sql, owned by dbo).
 */
-CREATE OR ALTER PROCEDURE dbo.usp_MarkInvoiceTransferredToNetSuite
+CREATE OR ALTER PROCEDURE ns.usp_MarkInvoiceTransferredToNetSuite
     @InvoiceNumber varchar(12),
     @NetSuiteId    varchar(20) = NULL
 AS
@@ -46,6 +47,4 @@ BEGIN
 END
 GO
 
--- Permissions (IT): the script's users need EXECUTE only - no UPDATE on dbo.invoiceheader.
--- (Works through ownership chaining: procedure and table are both owned by dbo.)
--- GRANT EXECUTE ON dbo.usp_MarkInvoiceTransferredToNetSuite TO [<role or AD group>];
+-- Permissions: granted once for the whole ns schema (grant_netsuite_transfer*.sql), not per procedure.
