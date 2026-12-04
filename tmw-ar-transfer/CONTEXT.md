@@ -11,7 +11,12 @@ and don't change behavior beyond what I ask.
   `pwsh -NoProfile -WindowStyle Hidden -File "...\Send-TmwInvoices.ps1" -Hidden` (no console; pop-ups only).
 - `Transfer TMW Invoices details.cmd` - same run with a visible console (troubleshooting).
 - `Create-TransferShortcut.ps1` - one-time: creates the .lnk on the desktop and in the script folder.
-- `mark_tmw_invoice_transferred.sql` - draft proc for IT (not deployed; the script runs the same UPDATE inline today).
+- `sql\` - the three stored procedures every TMW read/write goes through (not deployed yet; until IT deploys them,
+  `$TmwSqlMode = 'Tables'` runs the identical SQL inline). Supersedes the old `mark_tmw_invoice_transferred.sql` draft.
+  - `usp_GetInvoiceLinesForNetSuite` - one row per charge line to send (`@InvoiceNumber` / `@Status1` / `@Status2` / `@After`).
+  - `usp_GetCompanyForNetSuite` - one `dbo.company` row for a new customer (`@CompanyId`).
+  - `usp_MarkInvoiceTransferredToNetSuite` - PRN -> XFR (`@InvoiceNumber`, `@NetSuiteId`), returns `RowsUpdated`.
+  Users need only EXECUTE on these three (no table permissions).
 - Runtime output: `TMW_NetSuite_Errors_<yyyyMMdd_HHmmss>.log` next to the script (only when something goes wrong);
   results CSV in `%OneDriveCommercial%\Documents\Automations\TMW Invoices`; HTML summary email via Outlook COM.
 
@@ -23,7 +28,7 @@ and don't change behavior beyond what I ask.
   connections elsewhere without IT. Never hardcode secrets; secrets come from the 1Password CLI (`op`) only.
 
 ## How a run works (default / Transfer button)
-1. Query TMW (one parameterized query, `Get-TmwRowsFromTables`): every invoice in `ivh_invoicestatus IN ('PRN')`
+1. Query TMW (`usp_GetInvoiceLinesForNetSuite`, via `Get-TmwRowsFromSql`): every invoice in `ivh_invoicestatus IN ('PRN')`
    (`$TmwStatusesToSend`). Test modes add a date filter (`ivh_printdate >= @After OR last_updatedate >= @After`).
 2. Connect to NetSuite REST: OAuth 2.0 client credentials (M2M), JWT signed with the key from 1Password item
    "Excel Addin Connection" (fields `client_id`, `certificate_id`, `private_key`, `account_id`). The key is an
@@ -37,13 +42,14 @@ and don't change behavior beyond what I ask.
 7. Re-read every created record and verify: total, Profit Center / Service Type / Mode on every line, document
    number, and for credits that the invoice's open balance dropped by the applied amount. Money mismatches stop the
    run; dimension/numbering gaps are flagged "Created - verify" but don't stop it.
-8. Set TMW status to XFR for everything now in NetSuite (inline UPDATE, only rows still PRN; or IT's proc if
-   `$SqlMarkTransferredProcedure` is set). Failure is flagged, never stops the run.
+8. Set TMW status to XFR for everything now in NetSuite (`usp_MarkInvoiceTransferredToNetSuite`, only rows still PRN; inline in
+   `'Tables'` mode). Failure is flagged, never stops the run.
 9. Error log, results CSV, summary email (to `$SummaryEmailTo`), final pop-up when `-Hidden`.
 
 Other entry points (testing): `-InvoiceNumber 1000178B` (one invoice), `-TransferredAfter 2026-12-01`,
-`-SourceCsv file.csv`; all are dry runs unless `-Apply`. `$TmwSqlMode = 'Tables'` (default) or `'Procedures'`
-(IT's `dbo.usp_GetInvoiceForNetSuite` / `usp_GetInvoiceDetailForNetSuite` - incomplete in dev, don't use yet).
+`-SourceCsv file.csv`; all are dry runs unless `-Apply`. `$TmwSqlMode = 'Procedures'` (the `sql\` procs) or `'Tables'`
+(same SQL inline - current default until the procs are deployed).
+IT's older `usp_GetInvoiceForNetSuite` / `usp_GetInvoiceDetailForNetSuite` are no longer used by the script.
 
 ## TMW data (column names confirmed from real query output)
 - `dbo.invoiceheader ih`: `ivh_invoicenumber`, `ivh_hdrnumber`, `ivh_applyto` (invoice a credit applies to; invoices
@@ -111,14 +117,16 @@ Other entry points (testing): `-InvoiceNumber 1000178B` (one invoice), `-Transfe
 
 ## Open items / next steps
 1. Decide what TMW's own transfer changes besides `invoiceheader` (detail status, order status, GP fields) and make
-   the XFR update match; later replace the inline UPDATE with IT's proc (`$SqlMarkTransferredProcedure`).
+   the XFR update match - change it in `usp_MarkInvoiceTransferredToNetSuite` only (and the inline copy while it exists).
 2. IT: dedicated NetSuite integration record + certificate + integration user for this script, stored in an
    IT-owned shared 1Password vault (stop using my personal "Excel Addin Connection" item; everything currently
    shows as created by me). Same for production.
 3. IT: revoke the RSA private key that was hardcoded in IT's original TMTTransfer script.
 4. Production cutover: `$SqlServer` -> production TMW, Production 1Password item, run shortcut with
    `-Environment Production` (requires typing PRODUCTION today in non-button runs).
-5. Go back to IT's stored procedures for reads once they return everything `Get-TmwRowsFromTables` returns.
+5. IT: review and deploy the three `sql\` procs on ds-dev1 (then production), GRANT EXECUTE to a role for the
+   script's users; switch `$TmwSqlMode` to `'Procedures'`, test, then delete the inline SQL from the script.
+   Later the read proc can be exposed through the Nussbaum Data API (`$TmwSource = 'Api'`, the org standard).
 6. Future: bring over pieces, weight, miles.
 7. Register the automation in RedZone (document-automation skill).
 

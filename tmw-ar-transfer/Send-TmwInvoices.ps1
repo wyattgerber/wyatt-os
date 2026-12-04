@@ -45,8 +45,8 @@
     Requires PowerShell 7 (pwsh) and the 1Password CLI (op) signed in.
     TMW source is chosen by $TmwSource at the top:
       'Sql' - reads TMW directly with your Windows login, as IT's TMTTransfer script does - confirm with IT
-              it's approved beyond a prototype. $TmwSqlMode picks how: 'Tables' (one query on invoiceheader /
-              invoicedetail / orderheader) or 'Procedures' (IT's usp_GetInvoice*ForNetSuite procedures)
+              it's approved beyond a prototype. $TmwSqlMode picks how: 'Procedures' (the three stored procedures
+              in the sql folder) or 'Tables' (the same SQL run inline, until the procedures are deployed)
     Credits: negative total. They apply to invoiceheader.ivh_applyto and copy that invoice's dimensions.
       'Api' - calls the same procedure through the Nussbaum Data API (org standard, once IT exposes it)
     With neither ready, an interactive run asks for a CSV export instead.
@@ -83,19 +83,19 @@ $OpFieldAccountId     = 'account_id'
 $TmwSource = 'Sql'
 
 # Direct SQL, same as IT's TMTTransfer script: Windows integrated login, no password anywhere.
-#   1. A short query on invoiceheader lists the invoices (transferred on/after the picked date, or the one
-#      invoice asked for) and each one's ivh_applyto
-#   2. IT's procedures return each invoice's header and lines
 # Credit or invoice comes from the sign: negative total = credit memo, applied to the invoice in
 # invoiceheader.ivh_applyto (invoices point to themselves there).
-$TmwSqlMode         = 'Tables'     # 'Tables' = one query on invoiceheader/invoicedetail/orderheader (works today)
-                                   # 'Procedures' = IT's usp_GetInvoiceForNetSuite / usp_GetInvoiceDetailForNetSuite
-                                   #   (in dev the header one lacks Profit Center/Service Type/Trailer Type and the
-                                   #    detail one doesn't exist yet - switch once IT finishes them)
-$SqlServer          = 'ds-dev1'     # IT's script points here; confirm the right server with IT before production
-$SqlDatabase        = 'TMW'
-$SqlHeaderProcedure = 'dbo.usp_GetInvoiceForNetSuite'          # @InvoiceNumber -> one header row
-$SqlDetailProcedure = 'dbo.usp_GetInvoiceDetailForNetSuite'    # @InvoiceHeader -> line rows
+# Every TMW read/write goes through one of three stored procedures (scripts in the sql folder):
+#   - invoice lines to send      (read)
+#   - company for a new customer (read)
+#   - mark an invoice XFR        (write)
+$TmwSqlMode  = 'Tables'     # 'Procedures' = call the three procedures below (switch once IT deploys them on $SqlServer)
+                            # 'Tables'     = run the same SQL inline (fallback until then; delete once Procedures is live)
+$SqlServer   = 'ds-dev1'    # IT's script points here; confirm the right server with IT before production
+$SqlDatabase = 'TMW'
+$SqlInvoiceLinesProcedure    = 'dbo.usp_GetInvoiceLinesForNetSuite'        # @InvoiceNumber/@Status1/@Status2/@After -> one row per line
+$SqlCompanyProcedure         = 'dbo.usp_GetCompanyForNetSuite'             # @CompanyId -> 0 or 1 company row
+$SqlMarkTransferredProcedure = 'dbo.usp_MarkInvoiceTransferredToNetSuite'  # @InvoiceNumber/@NetSuiteId -> RowsUpdated
 # Only invoices / credits in this TMW status are sent (invoiceheader.ivh_invoicestatus).
 # The Transfer button sends every one of them that isn't in NetSuite yet - no dates involved.
 # The test launcher additionally limits to printed/updated on or after the picked date.
@@ -103,9 +103,8 @@ $TmwStatusesToSend = @('PRN')
 
 # After an invoice / credit is confirmed in NetSuite, set it to XFR in TMW so it leaves the PRN queue.
 $MarkTmwTransferred = $true
-# Blank = run the update below directly. Once the procedure exists, put its name here instead.
-$SqlMarkTransferredProcedure = ''      # e.g. 'dbo.usp_MarkInvoiceTransferredToNetSuite'
-# The direct update: only rows still in PRN change, so running it twice does nothing extra.
+# 'Tables' mode only - the same update as $SqlMarkTransferredProcedure. Only rows still in PRN change,
+# so running it twice does nothing extra.
 $SqlMarkTransferredText = @"
 UPDATE ih
    SET ih.ivh_invoicestatus = 'XFR',
@@ -369,7 +368,11 @@ function ConvertFrom-NsAmount($Value) {
 # Is the configured TMW source ready to use?
 function Test-TmwSourceReady {
     switch ($TmwSource) {
-        'Sql' { return [bool]($SqlServer -and $SqlDatabase -and $SqlHeaderProcedure -and $SqlDetailProcedure) }
+        'Sql' {
+            if (-not ($SqlServer -and $SqlDatabase)) { return $false }
+            if ($TmwSqlMode -eq 'Procedures') { return [bool]($SqlInvoiceLinesProcedure -and $SqlCompanyProcedure -and $SqlMarkTransferredProcedure) }
+            return ($TmwSqlMode -eq 'Tables')
+        }
         'Api' { return [bool]($NussbaumDataBaseUrl -and $NussbaumDataOpItem) }
         default { return $false }
     }
@@ -379,12 +382,22 @@ function Test-TmwSourceReady {
 function Get-TmwRows {
     param([string]$Invoice, [Nullable[datetime]]$After)
     if (-not (Test-TmwSourceReady)) { throw "TMW source '$TmwSource' isn't set up (see the TMW source settings at the top). Use -SourceCsv for now." }
-    if ($TmwSource -eq 'Sql' -and $TmwSqlMode -eq 'Tables') { return Get-TmwRowsFromTables -Invoice $Invoice -After $After }
     if ($TmwSource -eq 'Sql') { return Get-TmwRowsFromSql -Invoice $Invoice -After $After }
     return Get-TmwRowsFromApi -Invoice $Invoice -After $After
 }
 
-# Direct SQL, following IT's TMTTransfer script: their two procedures per invoice, real SQL parameters.
+# Direct SQL to TMW, following IT's TMTTransfer script: Windows login, real SQL parameters.
+function New-TmwConnection {
+    return [System.Data.SqlClient.SqlConnection]::new("Server=$SqlServer;Database=$SqlDatabase;Integrated Security=True;Encrypt=True;TrustServerCertificate=False;Application Name=Send-TmwInvoices")
+}
+
+# Runs a stored procedure ('Procedures' mode) or the matching inline SQL ('Tables' mode) with the same parameters
+function Invoke-TmwProcedureOrText {
+    param([System.Data.SqlClient.SqlConnection]$Connection, [string]$Procedure, [string]$Text, [hashtable]$Parameters)
+    if ($TmwSqlMode -eq 'Procedures') { return , (Invoke-TmwSql $Connection $Procedure ([System.Data.CommandType]::StoredProcedure) $Parameters) }
+    return , (Invoke-TmwSql $Connection $Text ([System.Data.CommandType]::Text) $Parameters)
+}
+
 function Invoke-TmwSql {
     param([System.Data.SqlClient.SqlConnection]$Connection, [string]$CommandText, [System.Data.CommandType]$CommandType, [hashtable]$Parameters = @{})
     $cmd = $Connection.CreateCommand()
@@ -410,94 +423,18 @@ function ConvertFrom-SqlValue($Value) {
     return "$Value".Trim()
 }
 
-function Get-TmwRowsFromSql {
-    param([string]$Invoice, [Nullable[datetime]]$After)
-    $conn = [System.Data.SqlClient.SqlConnection]::new("Server=$SqlServer;Database=$SqlDatabase;Integrated Security=True;Encrypt=True;TrustServerCertificate=False;Application Name=Send-TmwInvoices")
-    try {
-        # 1) Which invoices, and what each applies to
-        $list = Invoke-TmwSql $conn @"
-SELECT ih.ivh_invoicenumber, ih.ivh_applyto, ih.ivh_hdrnumber
-FROM dbo.invoiceheader AS ih
-WHERE (@Invoice IS NOT NULL AND ih.ivh_invoicenumber = @Invoice)
-   OR (@Invoice IS NULL AND ih.ivh_invoicestatus IN (@Status0, @Status1) AND (@After IS NULL OR ih.ivh_printdate >= @After OR ih.last_updatedate >= @After))
-ORDER BY ih.ivh_invoicenumber
-"@ ([System.Data.CommandType]::Text) @{
-            '@Invoice' = @([System.Data.SqlDbType]::VarChar, 12, $(if ($Invoice) { $Invoice } else { $null }))
-            '@Status0' = @([System.Data.SqlDbType]::VarChar, 6, $TmwStatusesToSend[0])
-            '@Status1' = @([System.Data.SqlDbType]::VarChar, 6, $(if ($TmwStatusesToSend.Count -gt 1) { $TmwStatusesToSend[1] } else { $TmwStatusesToSend[0] }))
-            '@After'   = @([System.Data.SqlDbType]::DateTime, $null, $(if ($null -ne $After) { [datetime]$After } else { $null }))
-        }
-        $targets = @($list.Rows | ForEach-Object {
-            [pscustomobject]@{ Number = (ConvertFrom-SqlValue $_['ivh_invoicenumber']); ApplyTo = (ConvertFrom-SqlValue $_['ivh_applyto']); HdrNumber = (ConvertFrom-SqlValue $_['ivh_hdrnumber']) }
-        } | Where-Object { $_.Number })
-        if ($Invoice) { if ($targets.Count -eq 0) { throw "TMW invoice $Invoice not found in invoiceheader." } }
-        else {
-            $window = if ($null -ne $After) { ", printed/updated on/after $(([datetime]$After).ToString('yyyy-MM-dd'))" } else { '' }
-            Write-Host "TMW: $($targets.Count) invoice(s) in status $($TmwStatusesToSend -join '/')$window."
-        }
-
-        # 2) Header + lines for each, through IT's procedures
-        foreach ($target in $targets) {
-            $number = $target.Number
-            # ivh_applyto points to the invoice itself on invoices; only a different number is a real apply-to
-            $applyTo = if ($target.ApplyTo -and $target.ApplyTo -ne $number) { $target.ApplyTo } else { '' }
-            $header = Invoke-TmwSql $conn $SqlHeaderProcedure ([System.Data.CommandType]::StoredProcedure) @{
-                '@InvoiceNumber' = @([System.Data.SqlDbType]::VarChar, 12, $number)
-            }
-            if ($header.Rows.Count -ne 1) { throw "TMW invoice $number returned $($header.Rows.Count) header rows; expected 1." }
-            $h = $header.Rows[0]
-            # Internal header number comes from invoiceheader.ivh_hdrnumber (IT's InvoiceHeader column can be empty)
-            $hdrNumber = $target.HdrNumber
-            if (-not $hdrNumber) { $hdrNumber = ConvertFrom-SqlValue $h['InvoiceHeader'] }
-            if (-not $hdrNumber) { throw "TMW invoice $number has no header number (ivh_hdrnumber)." }
-
-            # Single-invoice runs: show exactly what IT's header procedure returned, to make mapping problems easy to spot
-            if ($Invoice) {
-                $shown = ($header.Columns | ForEach-Object { "$($_.ColumnName)=$(ConvertFrom-SqlValue $h[$_.ColumnName])" }) -join '; '
-                Write-Host "TMW header ($SqlHeaderProcedure): $shown" -ForegroundColor DarkGray
-            }
-
-            $detail = Invoke-TmwSql $conn $SqlDetailProcedure ([System.Data.CommandType]::StoredProcedure) @{
-                '@InvoiceHeader' = @([System.Data.SqlDbType]::Int, $null, [int]$hdrNumber)
-            }
-            if ($Invoice) {
-                foreach ($d in $detail.Rows) {
-                    $shown = ($detail.Columns | ForEach-Object { "$($_.ColumnName)=$(ConvertFrom-SqlValue $d[$_.ColumnName])" }) -join '; '
-                    Write-Host "TMW line   ($SqlDetailProcedure): $shown" -ForegroundColor DarkGray
-                }
-            }
-            foreach ($d in $detail.Rows) {
-                [pscustomobject]@{
-                    InvoiceNumber = ConvertFrom-SqlValue $h['InvoiceNumber']
-                    Type          = ''          # from the sign of the total
-                    ApplyTo       = $applyTo    # invoiceheader.ivh_applyto
-                    BillTo        = ConvertFrom-SqlValue $h['BillTo']
-                    BillDate      = ConvertFrom-SqlValue $h['BillDate']
-                    RefNumber     = ConvertFrom-SqlValue $h['RefNumber']
-                    ProfitCenter  = ConvertFrom-SqlValue $h['ProfitCenter']
-                    RevType       = ConvertFrom-SqlValue $h['Servicetype']
-                    TrailerType   = ConvertFrom-SqlValue $h['TrailerType']
-                    ChargeCode    = ConvertFrom-SqlValue $d['ItemType']
-                    Description   = ''
-                    Quantity      = ConvertFrom-SqlValue $d['Quantity']
-                    Rate          = ConvertFrom-SqlValue $d['Rate']
-                    Amount        = ConvertFrom-SqlValue $d['Charge']
-                }
-            }
-        }
-    } finally { $conn.Dispose() }
-}
-
-# Direct SQL, one query on the TMW tables (column names confirmed from orders 1000134 / 1000178):
+# TMW invoice lines: dbo.usp_GetInvoiceLinesForNetSuite ('Procedures') or the same query inline ('Tables').
+# Column names confirmed from orders 1000134 / 1000178:
 #   invoiceheader  -> invoice number, apply-to, bill-to, bill date, BL#, rev type (Service Type), revtype2 (Profit Center)
 #   orderheader    -> trailer type (Mode)
 #   labelfile      -> the names for those three codes (matched to NetSuite by name)
 #   invoicedetail  -> charge code, quantity, rate, amount
-function Get-TmwRowsFromTables {
+function Get-TmwRowsFromSql {
     param([string]$Invoice, [Nullable[datetime]]$After)
-    $conn = [System.Data.SqlClient.SqlConnection]::new("Server=$SqlServer;Database=$SqlDatabase;Integrated Security=True;Encrypt=True;TrustServerCertificate=False;Application Name=Send-TmwInvoices")
+    $conn = New-TmwConnection
     try {
-        $table = Invoke-TmwSql $conn @"
+        # Keep this text identical to sql\usp_GetInvoiceLinesForNetSuite.sql (same parameter names)
+        $table = Invoke-TmwProcedureOrText $conn $SqlInvoiceLinesProcedure @"
 SELECT ih.ivh_invoicenumber AS InvoiceNumber,
        ih.ivh_applyto       AS ApplyToRaw,
        ih.ivh_billto        AS BillTo,
@@ -526,14 +463,14 @@ LEFT JOIN dbo.orderheader AS oh
 OUTER APPLY (SELECT TOP 1 lf.name FROM dbo.labelfile AS lf WHERE lf.labeldefinition = 'RevType2' AND lf.abbr = ih.ivh_revtype2) AS pcl
 OUTER APPLY (SELECT TOP 1 lf.name FROM dbo.labelfile AS lf WHERE lf.labeldefinition = 'RevType1' AND lf.abbr = ih.ivh_revtype1) AS stl
 OUTER APPLY (SELECT TOP 1 lf.name FROM dbo.labelfile AS lf WHERE lf.labeldefinition = 'TrlType1' AND lf.abbr = oh.trl_type1)  AS ttl
-WHERE (@Invoice IS NOT NULL AND ih.ivh_invoicenumber = @Invoice)
-   OR (@Invoice IS NULL AND ih.ivh_invoicestatus IN (@Status0, @Status1) AND (@After IS NULL OR ih.ivh_printdate >= @After OR ih.last_updatedate >= @After))
+WHERE (@InvoiceNumber IS NOT NULL AND ih.ivh_invoicenumber = @InvoiceNumber)
+   OR (@InvoiceNumber IS NULL AND ih.ivh_invoicestatus IN (@Status1, @Status2) AND (@After IS NULL OR ih.ivh_printdate >= @After OR ih.last_updatedate >= @After))
 ORDER BY ih.ivh_invoicenumber, ivd.ivd_sequence
-"@ ([System.Data.CommandType]::Text) @{
-            '@Invoice' = @([System.Data.SqlDbType]::VarChar, 12, $(if ($Invoice) { $Invoice } else { $null }))
-            '@Status0' = @([System.Data.SqlDbType]::VarChar, 6, $TmwStatusesToSend[0])
-            '@Status1' = @([System.Data.SqlDbType]::VarChar, 6, $(if ($TmwStatusesToSend.Count -gt 1) { $TmwStatusesToSend[1] } else { $TmwStatusesToSend[0] }))
-            '@After'   = @([System.Data.SqlDbType]::DateTime, $null, $(if ($null -ne $After) { [datetime]$After } else { $null }))
+"@ @{
+            '@InvoiceNumber' = @([System.Data.SqlDbType]::VarChar, 12, $(if ($Invoice) { $Invoice } else { $null }))
+            '@Status1'       = @([System.Data.SqlDbType]::VarChar, 6, $TmwStatusesToSend[0])
+            '@Status2'       = @([System.Data.SqlDbType]::VarChar, 6, $(if ($TmwStatusesToSend.Count -gt 1) { $TmwStatusesToSend[1] } else { $TmwStatusesToSend[0] }))
+            '@After'         = @([System.Data.SqlDbType]::DateTime, $null, $(if ($null -ne $After) { [datetime]$After } else { $null }))
         }
     } finally { $conn.Dispose() }
 
@@ -575,27 +512,23 @@ ORDER BY ih.ivh_invoicenumber, ivd.ivd_sequence
 }
 
 # TMW dbo.company rows for the given company IDs (bill-tos), keyed by upper-case cmp_id
-# Sets TMW status to XFR (direct update, or the procedure if one is set) for everything this run put in
+# Sets TMW status to XFR (procedure, or the same update inline in 'Tables' mode) for everything this run put in
 # NetSuite, plus anything already in NetSuite that is still PRN. Never stops the run: a failure is noted on
 # that record and it's retried on the next transfer.
 function Update-TmwTransferred {
     if (-not $MarkTmwTransferred -or -not $script:DoApply -or $TmwSource -ne 'Sql' -or $script:SourceMode -eq 'Csv') { return }
     $targets = @($results | Where-Object { $_.Type -in 'Invoice', 'Credit' -and ($_.Status -like 'Created*' -or $_.Status -eq 'Skipped') })
     if ($targets.Count -eq 0) { return }
-    $conn = [System.Data.SqlClient.SqlConnection]::new("Server=$SqlServer;Database=$SqlDatabase;Integrated Security=True;Encrypt=True;TrustServerCertificate=False;Application Name=Send-TmwInvoices")
+    $conn = New-TmwConnection
     $marked = 0
     try {
         foreach ($r in $targets) {
             try {
-                if ($SqlMarkTransferredProcedure) {
-                    $out = Invoke-TmwSql $conn $SqlMarkTransferredProcedure ([System.Data.CommandType]::StoredProcedure) @{
-                        '@InvoiceNumber' = @([System.Data.SqlDbType]::VarChar, 12, $r.InvoiceNumber)
-                        '@NetSuiteId'    = @([System.Data.SqlDbType]::VarChar, 20, "$($r.NetSuiteId)")
-                    }
-                } else {
-                    $out = Invoke-TmwSql $conn $SqlMarkTransferredText ([System.Data.CommandType]::Text) @{
-                        '@InvoiceNumber' = @([System.Data.SqlDbType]::VarChar, 12, $r.InvoiceNumber)
-                    }
+                # dbo.usp_MarkInvoiceTransferredToNetSuite ('Procedures') or the same UPDATE inline ('Tables').
+                # Inline SQL ignores @NetSuiteId; the procedure accepts it for later use.
+                $out = Invoke-TmwProcedureOrText $conn $SqlMarkTransferredProcedure $SqlMarkTransferredText @{
+                    '@InvoiceNumber' = @([System.Data.SqlDbType]::VarChar, 12, $r.InvoiceNumber)
+                    '@NetSuiteId'    = @([System.Data.SqlDbType]::VarChar, 20, "$($r.NetSuiteId)")
                 }
                 $rows = if ($out.Rows.Count -gt 0) { [int]$out.Rows[0][0] } else { 0 }
                 if ($rows -gt 0) { $marked++; $r.Message = (@($r.Message, 'TMW set to XFR') | Where-Object { $_ }) -join ' | ' }
@@ -612,18 +545,21 @@ function Get-TmwCompanies([string[]]$CompanyIds) {
     $found = @{}
     $ids = @($CompanyIds | Where-Object { $_ } | Sort-Object -Unique)
     if ($ids.Count -eq 0) { return $found }
-    $conn = [System.Data.SqlClient.SqlConnection]::new("Server=$SqlServer;Database=$SqlDatabase;Integrated Security=True;Encrypt=True;TrustServerCertificate=False;Application Name=Send-TmwInvoices")
+    $conn = New-TmwConnection
+    $rows = [System.Collections.Generic.List[System.Data.DataRow]]::new()
     try {
-        $params = @{}
-        $names = for ($i = 0; $i -lt $ids.Count; $i++) { $params["@c$i"] = @([System.Data.SqlDbType]::VarChar, 12, $ids[$i]); "@c$i" }
-        $table = Invoke-TmwSql $conn @"
+        # dbo.usp_GetCompanyForNetSuite ('Procedures') or the same query inline ('Tables'), one bill-to at a time
+        foreach ($id in $ids) {
+            $table = Invoke-TmwProcedureOrText $conn $SqlCompanyProcedure @"
 SELECT c.cmp_id, c.cmp_name, c.cmp_address1, c.cmp_address2, c.cmp_address3,
        c.cty_nmstct, c.cmp_state, c.cmp_zip, c.cmp_country, c.cmp_active
 FROM dbo.company AS c
-WHERE c.cmp_id IN ($($names -join ', '))
-"@ ([System.Data.CommandType]::Text) $params
+WHERE c.cmp_id = @CompanyId
+"@ @{ '@CompanyId' = @([System.Data.SqlDbType]::VarChar, 12, $id) }
+            foreach ($r in $table.Rows) { $rows.Add($r) }
+        }
     } finally { $conn.Dispose() }
-    foreach ($r in $table.Rows) {
+    foreach ($r in $rows) {
         $found[(ConvertFrom-SqlValue $r['cmp_id']).ToUpper()] = [pscustomobject]@{
             Id = ConvertFrom-SqlValue $r['cmp_id']; Name = ConvertFrom-SqlValue $r['cmp_name']
             Address1 = ConvertFrom-SqlValue $r['cmp_address1']; Address2 = ConvertFrom-SqlValue $r['cmp_address2']; Address3 = ConvertFrom-SqlValue $r['cmp_address3']
