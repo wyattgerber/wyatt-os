@@ -11,15 +11,17 @@ BEGIN
     RAISERROR('This is the DEV grant script (public). Server is %s - nothing granted.', 16, 1, @@SERVERNAME);
 END
 ELSE
-BEGIN TRY
-    GRANT EXECUTE ON dbo.usp_GetInvoiceLinesForNetSuite       TO public;
-    GRANT EXECUTE ON dbo.usp_GetCompanyForNetSuite            TO public;
-    GRANT EXECUTE ON dbo.usp_MarkInvoiceTransferredToNetSuite TO public;
-    PRINT 'EXECUTE granted to public on the three NetSuite transfer procedures (dev).';
-END TRY
-BEGIN CATCH
-    -- 15151 here usually means this login can't grant (e.g. db_ddladmin can create procedures but not grant on them)
-    PRINT 'Nothing granted - see the error below.';
-    THROW;
-END CATCH
+BEGIN
+    BEGIN TRY
+        GRANT EXECUTE ON dbo.usp_GetInvoiceLinesForNetSuite       TO public;
+        GRANT EXECUTE ON dbo.usp_GetCompanyForNetSuite            TO public;
+        GRANT EXECUTE ON dbo.usp_MarkInvoiceTransferredToNetSuite TO public;
+        PRINT 'EXECUTE granted to public on the three NetSuite transfer procedures (dev).';
+    END TRY
+    BEGIN CATCH
+        -- 15151 here usually means this login can't grant (e.g. db_ddladmin can create procedures but not grant on them)
+        PRINT 'Nothing granted - see the error below.';
+        THROW;
+    END CATCH
+END
 GO
