@@ -11,13 +11,9 @@
       cmp_id, cmp_name, cmp_address1, cmp_address2, cmp_address3,
       cty_nmstct ("Dallas,TX/"), cmp_state, cmp_zip, cmp_country, cmp_active
 
-    Read-only. Redeploying keeps existing GRANTs.
+    Read-only. CREATE OR ALTER (SQL Server 2016 SP1+): redeploying keeps existing GRANTs.
 */
-IF OBJECT_ID(N'dbo.usp_GetCompanyForNetSuite', N'P') IS NULL
-    EXEC (N'CREATE PROCEDURE dbo.usp_GetCompanyForNetSuite AS RETURN 0;');
-GO
-
-ALTER PROCEDURE dbo.usp_GetCompanyForNetSuite
+CREATE OR ALTER PROCEDURE dbo.usp_GetCompanyForNetSuite
     @CompanyId varchar(12)
 AS
 BEGIN

@@ -22,13 +22,9 @@
       LineSequence, ChargeCode, Description, Quantity, Rate, Amount
 
     Read-only. Safe to run any time.
-    Redeploying keeps existing GRANTs (create-stub-then-ALTER, works on any SQL Server version).
+    CREATE OR ALTER (SQL Server 2016 SP1+): redeploying keeps existing GRANTs.
 */
-IF OBJECT_ID(N'dbo.usp_GetInvoiceLinesForNetSuite', N'P') IS NULL
-    EXEC (N'CREATE PROCEDURE dbo.usp_GetInvoiceLinesForNetSuite AS RETURN 0;');
-GO
-
-ALTER PROCEDURE dbo.usp_GetInvoiceLinesForNetSuite
+CREATE OR ALTER PROCEDURE dbo.usp_GetInvoiceLinesForNetSuite
     @InvoiceNumber varchar(12) = NULL,
     @Status1       varchar(6)  = 'PRN',
     @Status2       varchar(6)  = NULL,

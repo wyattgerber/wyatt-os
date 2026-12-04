@@ -14,13 +14,9 @@
     TMW's own transfer changes besides invoiceheader (detail status, order status, GP fields) and
     whether the NetSuite internal ID should be kept on the TMW invoice - then add it here, not in the script.
 
-    Redeploying keeps existing GRANTs.
+    CREATE OR ALTER (SQL Server 2016 SP1+): redeploying keeps existing GRANTs.
 */
-IF OBJECT_ID(N'dbo.usp_MarkInvoiceTransferredToNetSuite', N'P') IS NULL
-    EXEC (N'CREATE PROCEDURE dbo.usp_MarkInvoiceTransferredToNetSuite AS RETURN 0;');
-GO
-
-ALTER PROCEDURE dbo.usp_MarkInvoiceTransferredToNetSuite
+CREATE OR ALTER PROCEDURE dbo.usp_MarkInvoiceTransferredToNetSuite
     @InvoiceNumber varchar(12),
     @NetSuiteId    varchar(20) = NULL
 AS
