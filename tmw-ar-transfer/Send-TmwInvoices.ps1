@@ -487,6 +487,15 @@ ORDER BY ih.ivh_invoicenumber, ivd.ivd_sequence
         }
     } finally { $conn.Dispose() }
 
+    # The procedure must return every column this script reads (an older version of it won't have newer columns)
+    $expected = 'InvoiceNumber', 'ApplyToRaw', 'BillTo', 'BillDate', 'DeliveryDate', 'RefNumber', 'ProfitCenter', 'RevType', 'TrailerType',
+                'ProfitCenterName', 'RevTypeName', 'TrailerTypeName', 'TransferDate', 'MoveNumber', 'ChargeCode', 'Description', 'Quantity', 'Rate', 'Amount'
+    $missingCols = @($expected | Where-Object { -not $table.Columns.Contains($_) })
+    if ($missingCols.Count -gt 0) {
+        $from = if ($TmwSqlMode -eq 'Procedures') { "$SqlInvoiceLinesProcedure on $SqlServer is older than this script - run the current usp_GetInvoiceLinesForNetSuite.sql in SSMS" } else { 'the inline query' }
+        throw "TMW data is missing column(s) $($missingCols -join ', '): $from."
+    }
+
     if ($Invoice -and $table.Rows.Count -eq 0) { throw "TMW invoice $Invoice not found (or has no lines)." }
     if (-not $Invoice) {
         $count = @($table.Rows | ForEach-Object { "$($_['InvoiceNumber'])".Trim() } | Sort-Object -Unique).Count
@@ -729,6 +738,70 @@ function Show-Popup([string]$Text, [string]$Buttons = 'OK', [string]$Icon = 'Inf
     $owner.Show(); $owner.Activate()
     try { return [System.Windows.Forms.MessageBox]::Show($owner, $Text, 'TMW -> NetSuite transfer', $Buttons, $Icon, $DefaultButton) }
     finally { $owner.Close(); $owner.Dispose() }
+}
+
+# Transfer button confirmation: summary + Yes/No (No is the default), with a "Show details" section listing
+# everything that will be created. Returns $true only when Yes is clicked.
+function Show-TransferConfirm([string]$Question, [string]$Summary, [string]$Details) {
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    try { [System.Windows.Forms.Application]::EnableVisualStyles() } catch { }
+    $form = [System.Windows.Forms.Form]::new()
+    $form.AutoScaleDimensions = [System.Drawing.SizeF]::new(96, 96)
+    $form.AutoScaleMode   = [System.Windows.Forms.AutoScaleMode]::Dpi
+    $form.Text            = 'TMW -> NetSuite transfer'
+    $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+    $form.MaximizeBox = $false; $form.MinimizeBox = $false
+    $form.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
+    $form.TopMost = $true                                   # don't open behind other windows
+    $form.Font = [System.Drawing.Font]::new('Segoe UI', 9.75)
+    $form.ClientSize = [System.Drawing.Size]::new(720, 190)
+
+    $title = [System.Windows.Forms.Label]::new()
+    $title.Location = [System.Drawing.Point]::new(16, 14); $title.Size = [System.Drawing.Size]::new(688, 26)
+    $title.Font = [System.Drawing.Font]::new('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
+    $title.Text = $Question
+
+    $label = [System.Windows.Forms.Label]::new()
+    $label.Location = [System.Drawing.Point]::new(16, 46); $label.Size = [System.Drawing.Size]::new(688, 86)
+    $label.Font = [System.Drawing.Font]::new('Consolas', 10)       # fixed width so the numbers line up
+    $label.Text = $Summary
+
+    $toggle = [System.Windows.Forms.Button]::new()
+    $toggle.Location = [System.Drawing.Point]::new(16, 144); $toggle.Size = [System.Drawing.Size]::new(140, 32)
+    $toggle.Text = "Show details $([char]0x25BC)"
+
+    $yes = [System.Windows.Forms.Button]::new()
+    $yes.Location = [System.Drawing.Point]::new(520, 144); $yes.Size = [System.Drawing.Size]::new(88, 32)
+    $yes.Text = '&Yes'; $yes.DialogResult = [System.Windows.Forms.DialogResult]::Yes
+
+    $no = [System.Windows.Forms.Button]::new()
+    $no.Location = [System.Drawing.Point]::new(616, 144); $no.Size = [System.Drawing.Size]::new(88, 32)
+    $no.Text = '&No'; $no.DialogResult = [System.Windows.Forms.DialogResult]::No
+
+    $box = [System.Windows.Forms.TextBox]::new()
+    $box.Location = [System.Drawing.Point]::new(16, 188); $box.Size = [System.Drawing.Size]::new(688, 320)
+    $box.Multiline = $true; $box.ReadOnly = $true; $box.WordWrap = $false
+    $box.ScrollBars = [System.Windows.Forms.ScrollBars]::Both
+    $box.Font = [System.Drawing.Font]::new('Consolas', 9)
+    $box.Text = $Details -replace "`r?`n", "`r`n"
+    $box.Visible = $false
+
+    $form.Controls.AddRange(@($title, $label, $toggle, $yes, $no, $box))
+    $form.AcceptButton = $no; $form.CancelButton = $no       # Enter / Esc = No; Yes must be clicked
+    $collapsed = $form.ClientSize.Height
+    $toggle.Add_Click({
+        $box.Visible = -not $box.Visible
+        if ($box.Visible) {
+            $form.ClientSize = [System.Drawing.Size]::new($form.ClientSize.Width, $box.Bottom + $toggle.Top - $label.Bottom)
+            $toggle.Text = "Hide details $([char]0x25B2)"
+        } else {
+            $form.ClientSize = [System.Drawing.Size]::new($form.ClientSize.Width, $collapsed)
+            $toggle.Text = "Show details $([char]0x25BC)"
+        }
+    }.GetNewClosure())
+    $form.Add_Shown({ $form.Activate(); $no.Focus() }.GetNewClosure())
+    try { return ($form.ShowDialog() -eq [System.Windows.Forms.DialogResult]::Yes) }
+    finally { $form.Dispose() }
 }
 
 # Hidden (shortcut) runs: one pop-up at the end saying how it went
@@ -1097,14 +1170,46 @@ if ($script:TransferButton) {
     # "x invoices are about to transfer. Do you want to do this?"
     $invoiceCount = @($plans | Where-Object Type -eq 'Invoice').Count
     $creditCount  = @($plans | Where-Object Type -eq 'Credit').Count
-    $detail = "$invoiceCount invoice(s), $creditCount credit memo(s)" + $(if ($neededCustomers.Count) { ", $($neededCustomers.Count) new customer(s)" } else { '' })
-    $question = "$($plans.Count) invoices are about to transfer. Do you want to do this?`n`n($detail - $Environment)"
+    $invoiceTotal = ($plans | Where-Object Type -eq 'Invoice' | Measure-Object -Property Total -Sum).Sum
+    $creditTotal  = ($plans | Where-Object Type -eq 'Credit'  | Measure-Object -Property Total -Sum).Sum
+    $question = "$($plans.Count) invoices are about to transfer. Do you want to do this?"
+    $summary  = ("Invoices:        {0,4}   {1,14:C2}`n" -f $invoiceCount, [decimal]$invoiceTotal) +
+                ("Credit memos:    {0,4}   {1,14:C2}`n" -f $creditCount, [decimal]$creditTotal) +
+                ("New customers:   {0,4}`n" -f $neededCustomers.Count) +
+                "NetSuite: $Environment"
+
+    # "Show details": everything that will be created, in the order it will be created
+    $sb = [System.Text.StringBuilder]::new()
+    if ($neededCustomers.Count -gt 0) {
+        [void]$sb.AppendLine("NEW CUSTOMERS ($($neededCustomers.Count)) - created first ($NewCustomerCategoryName, $NewCustomerTermsName)")
+        foreach ($c in $neededCustomers) {
+            $nc = $newCustomers[$c]; $a = $nc.Body.addressBook.items[0].addressBookAddress
+            [void]$sb.AppendLine(("  {0,-10} {1}  ({2}, {3})" -f $nc.Company.Id, $nc.Company.Name, $a.city, $a.state))
+        }
+        [void]$sb.AppendLine()
+    }
+    [void]$sb.AppendLine("INVOICES AND CREDIT MEMOS ($($plans.Count)) - posting date = TMW delivery date")
+    [void]$sb.AppendLine(("  {0,-10} {1,-7} {2,-10} {3,-10} {4,12}  {5}" -f 'Number', 'Type', 'Bill-to', 'Posting', 'Amount', 'Details'))
+    foreach ($p in $plans) {
+        $what = if ($p.Type -eq 'Credit') { if ($p.Orphan) { "unapplied; $($p.Dims)" } else { "apply {0:N2} to {1}" -f $p.ApplyAmount, $p.ApplyTo } } else { $p.Dims }
+        $billTo = if ("$($p.CustomerId)" -like 'new:*') { "$($p.BillTo)*" } else { $p.BillTo }
+        [void]$sb.AppendLine(("  {0,-10} {1,-7} {2,-10} {3,-10} {4,12:N2}  {5}" -f $p.InvoiceNumber, $p.Type, $billTo, $p.PostDate, $p.Total, $what))
+        if ($p.Warnings) { [void]$sb.AppendLine("      ! $($p.Warnings)") }
+    }
+    if ($neededCustomers.Count -gt 0) { [void]$sb.AppendLine(); [void]$sb.AppendLine('  * = new customer') }
+
     try {
-        $reply = Show-Popup $question 'YesNo' 'Question' 'Button2'     # No is the default button
-        $go = ($reply -eq [System.Windows.Forms.DialogResult]::Yes)
+        $go = Show-TransferConfirm $question $summary $sb.ToString()
     } catch {
-        if ($Hidden) { throw "Couldn't show the confirmation pop-up: $($_.Exception.Message)" }
-        $go = ((Read-Host "$question (Y/N)") -match '^(?i)y')
+        # Fall back to the plain message box, then to the console
+        try {
+            $reply = Show-Popup "$question`n`n($invoiceCount invoice(s), $creditCount credit memo(s), $($neededCustomers.Count) new customer(s) - $Environment)" 'YesNo' 'Question' 'Button2'
+            $go = ($reply -eq [System.Windows.Forms.DialogResult]::Yes)
+        } catch {
+            if ($Hidden) { throw "Couldn't show the confirmation pop-up: $($_.Exception.Message)" }
+            Write-Host $sb.ToString()
+            $go = ((Read-Host "$question (Y/N)") -match '^(?i)y')
+        }
     }
     if (-not $go) { $script:Cancelled = $true; Write-Host 'Cancelled - nothing was created.'; return }
 } else {
