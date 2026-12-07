@@ -91,7 +91,7 @@ $TmwSqlMode  = 'Procedures' # 'Procedures' = call the three ns.* procedures belo
                             # 'Tables'     = run the same SQL inline (fallback; delete once Procedures is proven)
 $SqlServer   = 'ds-dev1'    # IT's script points here; confirm the right server with IT before production
 $SqlDatabase = 'TMW'
-$SqlInvoiceQueueProcedure    = 'ns.usp_GetInvoiceQueueForNetSuite'        # @Status1/@Status2/@After -> one row per line
+$SqlInvoiceQueueProcedure    = 'ns.get_invoice_lines_for_netsuite'        # @Status1/@Status2/@After -> one row per line
 $SqlCompanyProcedure         = 'ns.usp_GetCompanyForNetSuite'             # @CompanyId -> 0 or 1 company row
 $SqlMarkTransferredProcedure = 'ns.usp_MarkInvoiceTransferredToNetSuite'  # @InvoiceNumber/@NetSuiteId -> RowsUpdated
 # Only invoices / credits in this TMW status are sent (invoiceheader.ivh_invoicestatus).
@@ -433,7 +433,7 @@ function ConvertFrom-SqlValue($Value) {
     return "$Value".Trim()
 }
 
-# TMW invoice queue: ns.usp_GetInvoiceQueueForNetSuite ('Procedures') or the same query inline ('Tables').
+# TMW invoice queue: ns.get_invoice_lines_for_netsuite ('Procedures') or the same query inline ('Tables').
 # Column names confirmed from orders 1000134 / 1000178:
 #   invoiceheader  -> invoice number, apply-to, bill-to, bill date, BL#, rev type (Service Type), revtype2 (Profit Center)
 #   orderheader    -> trailer type (Mode)
@@ -443,7 +443,7 @@ function Get-TmwRowsFromSql {
     param([Nullable[datetime]]$After)
     $conn = New-TmwConnection
     try {
-        # Keep this text identical to sql\usp_GetInvoiceQueueForNetSuite.sql (same parameter names)
+        # Keep this text identical to sql\get_invoice_lines_for_netsuite.sql (same parameter names)
         $table = Invoke-TmwProcedureOrText $conn $SqlInvoiceQueueProcedure @"
 SELECT ih.ivh_invoicenumber AS InvoiceNumber,
        ih.ivh_applyto       AS ApplyToRaw,
@@ -489,7 +489,7 @@ ORDER BY ih.ivh_invoicenumber, ivd.ivd_sequence
                 'ProfitCenterName', 'RevTypeName', 'TrailerTypeName', 'TransferDate', 'MoveNumber', 'ChargeCode', 'Description', 'Quantity', 'Rate', 'Amount'
     $missingCols = @($expected | Where-Object { -not $table.Columns.Contains($_) })
     if ($missingCols.Count -gt 0) {
-        $from = if ($TmwSqlMode -eq 'Procedures') { "$SqlInvoiceQueueProcedure on $SqlServer is older than this script - run the current usp_GetInvoiceQueueForNetSuite.sql in SSMS" } else { 'the inline query' }
+        $from = if ($TmwSqlMode -eq 'Procedures') { "$SqlInvoiceQueueProcedure on $SqlServer is older than this script - run the current get_invoice_lines_for_netsuite.sql in SSMS" } else { 'the inline query' }
         throw "TMW data is missing column(s) $($missingCols -join ', '): $from."
     }
 

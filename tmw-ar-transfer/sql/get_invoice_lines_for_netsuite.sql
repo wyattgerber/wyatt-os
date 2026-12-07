@@ -2,10 +2,10 @@
 Used by the NetSuite integration to retrieve invoice header and line details for one or more invoice statuses and optional update date.
 
 NUSSBAUM CHANGE LOG
-CL#01 2026-12-07 Wyatt G - Added NetSuite invoice queue retrieval procedure
+CL#01 2026-12-07 Wyatt G - Added NetSuite invoice lines retrieval procedure
 ************************************************************************************************************************************/
 
-CREATE OR ALTER PROCEDURE ns.usp_GetInvoiceQueueForNetSuite
+CREATE OR ALTER PROCEDURE ns.get_invoice_lines_for_netsuite
     @Status1 varchar(6) = 'PRN',
     @Status2 varchar(6) = NULL,
     @After   datetime  = NULL
