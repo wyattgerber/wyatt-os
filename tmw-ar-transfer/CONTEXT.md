@@ -53,7 +53,7 @@ IT's older `usp_GetInvoiceForNetSuite` / `usp_GetInvoiceDetailForNetSuite` are n
 
 ## TMW data (column names confirmed from real query output)
 - `dbo.invoiceheader ih`: `ivh_invoicenumber`, `ivh_hdrnumber`, `ivh_applyto` (invoice a credit applies to; invoices
-  point to themselves), `ivh_billto`, `ivh_billdate`, `ivh_ref_number` (BL#), `ivh_revtype1` (rev type),
+  point to themselves), `ivh_billto`, `ivh_billdate`, `ivh_deliverydate`, `ivh_ref_number` (BL#), `ivh_revtype1` (rev type),
   `ivh_revtype2` (profit center), `ivh_invoicestatus` ('PRN' printed, 'XFR' transferred), `ivh_xferdate`,
   `ivh_printdate`, `last_updatedate`, `ord_hdrnumber`, `ivh_definition` ('LH', 'CRD', 'RBIL'), `ivh_totalcharge`.
   Note: a credit memo carries its original invoice's print date.
@@ -72,7 +72,8 @@ IT's older `usp_GetInvoiceForNetSuite` / `usp_GetInvoiceDetailForNetSuite` are n
 | Invoice # | `tranId` + `externalId` | |
 | Bill-to | `entity` (customer by external ID) + `custbody_billto` | |
 | `ivh_ref_number` | `otherRefNum` | |
-| Bill date | `tranDate` AND `custbody_date_billed` | Posting date = bill date; missing bill date = error |
+| Delivery date (`ivh_deliverydate`) | `tranDate` | Posting date = delivery date; missing/placeholder (1950/2049) = error |
+| Bill date | `custbody_date_billed` | Missing bill date = error |
 | (customer terms) | `dueDate` | NetSuite fills from terms |
 | Charge type | item by external ID | same codes as TMW |
 | Profit center (revtype2) | `class` (labelled Profit Center) | matched BY NAME via labelfile, prefix stripped |

@@ -17,7 +17,7 @@
       @After          Optional: only invoices printed or last updated on/after this date (test runs).
 
     Columns (the script reads them by name - don't rename):
-      InvoiceNumber, ApplyToRaw, BillTo, BillDate, RefNumber, ProfitCenter, RevType, TrailerType,
+      InvoiceNumber, ApplyToRaw, BillTo, BillDate, DeliveryDate, RefNumber, ProfitCenter, RevType, TrailerType,
       ProfitCenterName, RevTypeName, TrailerTypeName, TransferDate, MoveNumber,
       LineSequence, ChargeCode, Description, Quantity, Rate, Amount
 
@@ -41,7 +41,8 @@ BEGIN
     SELECT ih.ivh_invoicenumber AS InvoiceNumber,
            ih.ivh_applyto       AS ApplyToRaw,        -- invoices point to themselves; credits to the invoice they reverse
            ih.ivh_billto        AS BillTo,
-           ih.ivh_billdate      AS BillDate,
+           ih.ivh_billdate      AS BillDate,          -- NetSuite Date Billed
+           ih.ivh_deliverydate  AS DeliveryDate,      -- NetSuite posting date (tranDate)
            ih.ivh_ref_number    AS RefNumber,         -- BL#
            ih.ivh_revtype2      AS ProfitCenter,
            ih.ivh_revtype1      AS RevType,           -- Service Type

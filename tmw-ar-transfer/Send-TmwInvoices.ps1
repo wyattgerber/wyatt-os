@@ -24,7 +24,7 @@
     - The whole batch is validated first; if anything fails, nothing is created.
     - DRY RUN by default; -Apply to create. Anything already in NetSuite (by external ID) is skipped, never updated.
     - Every created record is re-read: total, dimensions on each line, and (credits) the invoice's open balance.
-    - Transaction date = the day the script runs. TMW bill date goes to Date Billed.
+    - Posting date (tranDate) = TMW delivery date (invoiceheader.ivh_deliverydate). TMW bill date goes to Date Billed.
     - Results CSV goes to OneDrive for Business \ Documents \ Automations \ TMW Invoices.
 
 .EXAMPLE
@@ -189,7 +189,7 @@ $script:Cancelled   = $false
 $script:SourceText  = ''
 $script:FatalError  = $null
 $script:FoundNothing = $false
-# Posting date (tranDate) = the TMW bill date of each invoice / credit (requirement), set per document below
+# Posting date (tranDate) = the TMW delivery date of each invoice / credit (requirement), set per document below
 
 # =====================================================================================
 # HELPERS
@@ -365,6 +365,18 @@ function ConvertFrom-NsAmount($Value) {
     return [Math]::Round([decimal]::Parse(([double]$Value).ToString('R', [Globalization.CultureInfo]::InvariantCulture), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture), 2)
 }
 
+# TMW date text -> 'yyyy-MM-dd'. Blank, unreadable, or TMW's placeholder dates (1950-01-01 / 2049-12-31 mean
+# "not set") add an error and return $null.
+function ConvertTo-TmwDate([string]$Value, [string]$What, $Errors) {
+    if (-not $Value -or $Value -eq 'NULL') { $Errors.Add("No $What in TMW"); return $null }
+    $d = [datetime]::MinValue
+    if (-not [datetime]::TryParse($Value, [Globalization.CultureInfo]::GetCultureInfo('en-US'), [Globalization.DateTimeStyles]::None, [ref]$d)) {
+        $Errors.Add("Can't read $What '$Value'"); return $null
+    }
+    if ($d.Year -le 1950 -or $d.Year -ge 2049) { $Errors.Add("$What in TMW is a placeholder ($($d.ToString('yyyy-MM-dd'))), not a real date"); return $null }
+    return $d.ToString('yyyy-MM-dd')
+}
+
 # Is the configured TMW source ready to use?
 function Test-TmwSourceReady {
     switch ($TmwSource) {
@@ -439,6 +451,7 @@ SELECT ih.ivh_invoicenumber AS InvoiceNumber,
        ih.ivh_applyto       AS ApplyToRaw,
        ih.ivh_billto        AS BillTo,
        ih.ivh_billdate      AS BillDate,
+       ih.ivh_deliverydate  AS DeliveryDate,
        ih.ivh_ref_number    AS RefNumber,
        ih.ivh_revtype2      AS ProfitCenter,
        ih.ivh_revtype1      AS RevType,
@@ -489,6 +502,7 @@ ORDER BY ih.ivh_invoicenumber, ivd.ivd_sequence
             ApplyTo       = $(if ($applyTo -and $applyTo -ne $number) { $applyTo } else { '' })   # invoices point to themselves
             BillTo        = ConvertFrom-SqlValue $r['BillTo']
             BillDate      = ConvertFrom-SqlValue $r['BillDate']
+            DeliveryDate  = ConvertFrom-SqlValue $r['DeliveryDate']
             RefNumber     = ConvertFrom-SqlValue $r['RefNumber']
             ProfitCenter  = ConvertFrom-SqlValue $r['ProfitCenter']
             RevType       = ConvertFrom-SqlValue $r['RevType']
@@ -776,7 +790,7 @@ function Get-Col($Row, [string]$Name) { if ($Row.PSObject.Properties.Name -conta
 $lines = @(foreach ($r in $rawRows) {
     [pscustomobject]@{
         InvoiceNumber = Get-Col $r 'InvoiceNumber'; Type = Get-Col $r 'Type'; ApplyTo = Get-Col $r 'ApplyTo'
-        BillTo = Get-Col $r 'BillTo'; BillDate = Get-Col $r 'BillDate'; RefNumber = Get-Col $r 'RefNumber'
+        BillTo = Get-Col $r 'BillTo'; BillDate = Get-Col $r 'BillDate'; DeliveryDate = Get-Col $r 'DeliveryDate'; RefNumber = Get-Col $r 'RefNumber'
         ProfitCenter = Get-Col $r 'ProfitCenter'; RevType = Get-Col $r 'RevType'; TrailerType = Get-Col $r 'TrailerType'
         ProfitCenterName = Get-Col $r 'ProfitCenterName'; RevTypeName = Get-Col $r 'RevTypeName'; TrailerTypeName = Get-Col $r 'TrailerTypeName'
         MoveNumber = Get-Col $r 'MoveNumber'; TransferDate = Get-Col $r 'TransferDate'
@@ -915,7 +929,7 @@ foreach ($group in $documents) {
     $existing = $tranIndex[$docNumber.ToUpper()]
     if ($existing) { Add-Result $doc 'Skipped' "$($existing[0].id)" 'Already in NetSuite'; continue }
 
-    foreach ($field in 'Type', 'ApplyTo', 'BillTo', 'BillDate', 'RefNumber', 'ProfitCenter', 'RevType', 'TrailerType') {
+    foreach ($field in 'Type', 'ApplyTo', 'BillTo', 'BillDate', 'DeliveryDate', 'RefNumber', 'ProfitCenter', 'RevType', 'TrailerType') {
         $distinct = @($group.Group.$field | Sort-Object -Unique)
         if ($distinct.Count -gt 1) { $errors.Add("Lines disagree on ${field}: $($distinct -join ', ')") }
     }
@@ -928,12 +942,9 @@ foreach ($group in $documents) {
     }
     if ($cust.Error) { $errors.Add("$($cust.Error) - and not found in TMW dbo.company to create it") }
 
-    # Bill date is the posting date, so it's required
-    $billDate = $null
-    if ($first.BillDate -and $first.BillDate -ne 'NULL') {
-        try { $billDate = ([datetime]::Parse($first.BillDate, [Globalization.CultureInfo]::GetCultureInfo('en-US'))).ToString('yyyy-MM-dd') }
-        catch { $errors.Add("Can't read bill date '$($first.BillDate)'") }
-    } else { $errors.Add('No bill date in TMW - it is the posting date') }
+    # Delivery date is the posting date (tranDate); bill date goes to Date Billed. Both are required.
+    $billDate = ConvertTo-TmwDate $first.BillDate 'bill date (Date Billed)' $errors
+    $postDate = ConvertTo-TmwDate $first.DeliveryDate 'delivery date (posting date)' $errors
 
     # ---- Dimensions ----
     $pcId = ''; $stId = ''; $modeId = ''
@@ -1017,7 +1028,7 @@ foreach ($group in $documents) {
     $body = [ordered]@{
         externalId      = $docNumber
         tranId          = $docNumber
-        tranDate        = $billDate      # posting date = TMW bill date
+        tranDate        = $postDate      # posting date = TMW delivery date
         entity          = @{ id = "$($cust.Row.id)" }
         custbody_billto = $first.BillTo
         item            = @{ items = $nsLines }
@@ -1038,7 +1049,7 @@ foreach ($group in $documents) {
     $plan = [pscustomobject]@{
         InvoiceNumber = $docNumber; Type = $type; ApplyTo = $first.ApplyTo; BillTo = $first.BillTo
         Total = $total; ApplyAmount = $applyAmount; CustomerId = "$($cust.Row.id)"
-        PcId = $pcId; StId = $stId; ModeId = $modeId; Orphan = $orphanCredit; PostDate = $billDate
+        PcId = $pcId; StId = $stId; ModeId = $modeId; Orphan = $orphanCredit; PostDate = $postDate
         Dims = "PC $(Get-DimensionName $(if ($first.ProfitCenterName) { $first.ProfitCenterName } else { $first.ProfitCenter })) / ST $(if ($first.RevTypeName) { $first.RevTypeName } else { $first.RevType }) / Mode $(if ($first.TrailerTypeName) { $first.TrailerTypeName } else { $first.TrailerType })"
         Warnings = ($warnings -join ' | '); Body = $body
     }
@@ -1052,7 +1063,7 @@ foreach ($group in $documents) {
 # =====================================================================================
 $errorCount = @($results | Where-Object Status -eq 'Error').Count
 $skipCount  = @($results | Where-Object Status -eq 'Skipped').Count
-Write-Host "`nReady to create: $($plans.Count)   Already in NetSuite: $skipCount   Errors: $errorCount   (posting date = TMW bill date)"
+Write-Host "`nReady to create: $($plans.Count)   Already in NetSuite: $skipCount   Errors: $errorCount   (posting date = TMW delivery date)"
 foreach ($p in $plans) {
     $applyText = if ($p.Type -eq 'Credit') { "-> $($p.ApplyTo)  apply {0,10:N2}" -f $p.ApplyAmount } else { '' }
     Write-Host ("  {0,-10} {1,-7} {2,-10} {3} {4,10:N2}  {5,-26} {6}" -f $p.InvoiceNumber, $p.Type, $p.BillTo, $p.PostDate, $p.Total, $applyText, $p.Dims)
