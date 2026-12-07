@@ -12,3 +12,6 @@ local.settings.json
 
 # Report output is financial data: never commit
 out/
+
+# Preview screenshots
+journal-entry-builder/preview/out/
