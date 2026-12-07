@@ -92,8 +92,8 @@ $TmwSqlMode  = 'Procedures' # 'Procedures' = call the three ns.* procedures belo
 $SqlServer   = 'ds-dev1'    # IT's script points here; confirm the right server with IT before production
 $SqlDatabase = 'TMW'
 $SqlInvoiceQueueProcedure    = 'ns.get_invoice_lines_for_netsuite'        # @Status1/@Status2/@After -> one row per line
-$SqlCompanyProcedure         = 'ns.usp_GetCompanyForNetSuite'             # @CompanyId -> 0 or 1 company row
-$SqlMarkTransferredProcedure = 'ns.usp_MarkInvoiceTransferredToNetSuite'  # @InvoiceNumber/@NetSuiteId -> RowsUpdated
+$SqlCompanyProcedure         = 'ns.get_company_for_netsuite'             # @CompanyId -> 0 or 1 company row
+$SqlMarkTransferredProcedure = 'ns.mark_invoice_transferred_to_netsuite'  # @InvoiceNumber/@NetSuiteId -> RowsUpdated
 # Only invoices / credits in this TMW status are sent (invoiceheader.ivh_invoicestatus).
 # The Transfer button sends every one of them that isn't in NetSuite yet - no dates involved.
 # The test launcher additionally limits to printed/updated on or after the picked date.
@@ -538,7 +538,7 @@ function Update-TmwTransferred {
     try {
         foreach ($r in $targets) {
             try {
-                # ns.usp_MarkInvoiceTransferredToNetSuite ('Procedures') or the same UPDATE inline ('Tables').
+                # ns.mark_invoice_transferred_to_netsuite ('Procedures') or the same UPDATE inline ('Tables').
                 # Inline SQL ignores @NetSuiteId; the procedure accepts it for later use.
                 $out = Invoke-TmwProcedureOrText $conn $SqlMarkTransferredProcedure $SqlMarkTransferredText @{
                     '@InvoiceNumber' = @([System.Data.SqlDbType]::VarChar, 12, $r.InvoiceNumber)
@@ -562,7 +562,7 @@ function Get-TmwCompanies([string[]]$CompanyIds) {
     $conn = New-TmwConnection
     $rows = [System.Collections.Generic.List[System.Data.DataRow]]::new()
     try {
-        # ns.usp_GetCompanyForNetSuite ('Procedures') or the same query inline ('Tables'), one bill-to at a time
+        # ns.get_company_for_netsuite ('Procedures') or the same query inline ('Tables'), one bill-to at a time
         foreach ($id in $ids) {
             $table = Invoke-TmwProcedureOrText $conn $SqlCompanyProcedure @"
 SELECT c.cmp_id, c.cmp_name, c.cmp_address1, c.cmp_address2, c.cmp_address3,

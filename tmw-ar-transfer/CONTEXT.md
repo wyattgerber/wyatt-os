@@ -14,8 +14,8 @@ and don't change behavior beyond what I ask.
 - `sql\` - the three stored procedures (schema `ns`, owned by dbo; `create_schema_ns.sql`) every TMW read/write goes through (not deployed yet; until IT deploys them,
   `$TmwSqlMode = 'Tables'` runs the identical SQL inline). Supersedes the old `mark_tmw_invoice_transferred.sql` draft.
   - `get_invoice_lines_for_netsuite` - one row per charge line in the send queue (`@Status1` / `@Status2` / `@After`).
-  - `usp_GetCompanyForNetSuite` - one `dbo.company` row for a new customer (`@CompanyId`).
-  - `usp_MarkInvoiceTransferredToNetSuite` - PRN -> XFR (`@InvoiceNumber`, `@NetSuiteId`), returns `RowsUpdated`.
+  - `get_company_for_netsuite` - one `dbo.company` row for a new customer (`@CompanyId`).
+  - `mark_invoice_transferred_to_netsuite` - PRN -> XFR (`@InvoiceNumber`, `@NetSuiteId`), returns `RowsUpdated`.
   Users need only EXECUTE on schema `ns` (no table permissions).
 - Runtime output: `TMW_NetSuite_Errors_<yyyyMMdd_HHmmss>.log` next to the script (only when something goes wrong);
   results CSV in `%OneDriveCommercial%\Documents\Automations\TMW Invoices`; HTML summary email via Outlook COM.
@@ -42,7 +42,7 @@ and don't change behavior beyond what I ask.
 7. Re-read every created record and verify: total, Profit Center / Service Type / Mode on every line, document
    number, and for credits that the invoice's open balance dropped by the applied amount. Money mismatches stop the
    run; dimension/numbering gaps are flagged "Created - verify" but don't stop it.
-8. Set TMW status to XFR for everything now in NetSuite (`usp_MarkInvoiceTransferredToNetSuite`, only rows still PRN; inline in
+8. Set TMW status to XFR for everything now in NetSuite (`mark_invoice_transferred_to_netsuite`, only rows still PRN; inline in
    `'Tables'` mode). Failure is flagged, never stops the run.
 9. Error log, results CSV, summary email (to `$SummaryEmailTo`), final pop-up when `-Hidden`.
 
@@ -118,7 +118,7 @@ IT's older `usp_GetInvoiceForNetSuite` / `usp_GetInvoiceDetailForNetSuite` are n
 
 ## Open items / next steps
 1. Decide what TMW's own transfer changes besides `invoiceheader` (detail status, order status, GP fields) and make
-   the XFR update match - change it in `usp_MarkInvoiceTransferredToNetSuite` only (and the inline copy while it exists).
+   the XFR update match - change it in `mark_invoice_transferred_to_netsuite` only (and the inline copy while it exists).
 2. IT: dedicated NetSuite integration record + certificate + integration user for this script, stored in an
    IT-owned shared 1Password vault (stop using my personal "Excel Addin Connection" item; everything currently
    shows as created by me). Same for production.

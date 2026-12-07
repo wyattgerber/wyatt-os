@@ -1,11 +1,11 @@
 /*
-    ns.usp_GetCompanyForNetSuite
+    ns.get_company_for_netsuite
     -----------------------------
     Used by Send-TmwInvoices.ps1 when an invoice's bill-to isn't a NetSuite customer yet: the script
     creates the customer in NetSuite from this TMW company row. Called once per missing bill-to
     (usually zero or a handful per run).
 
-      EXEC ns.usp_GetCompanyForNetSuite @CompanyId = 'ABCDAL';
+      EXEC ns.get_company_for_netsuite @CompanyId = 'ABCDAL';
 
     Returns 0 rows (not in TMW) or 1 row:
       cmp_id, cmp_name, cmp_address1, cmp_address2, cmp_address3,
@@ -14,7 +14,7 @@
     Read-only. CREATE OR ALTER (SQL Server 2016 SP1+): redeploying keeps existing GRANTs.
     Needs schema ns (create_schema_ns.sql, owned by dbo).
 */
-CREATE OR ALTER PROCEDURE ns.usp_GetCompanyForNetSuite
+CREATE OR ALTER PROCEDURE ns.get_company_for_netsuite
     @CompanyId varchar(12)
 AS
 BEGIN

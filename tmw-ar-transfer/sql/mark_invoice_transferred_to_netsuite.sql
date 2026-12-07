@@ -1,11 +1,11 @@
 /*
-    ns.usp_MarkInvoiceTransferredToNetSuite
+    ns.mark_invoice_transferred_to_netsuite
     ----------------------------------------
     Used by Send-TmwInvoices.ps1 after an invoice / credit memo is confirmed in NetSuite.
     Moves it from PRN to XFR so it leaves the Transfer queue. Replaces the draft
     mark_tmw_invoice_transferred.sql and the UPDATE the script runs inline today (same statement).
 
-      EXEC ns.usp_MarkInvoiceTransferredToNetSuite @InvoiceNumber = '1000178B', @NetSuiteId = '12345';
+      EXEC ns.mark_invoice_transferred_to_netsuite @InvoiceNumber = '1000178B', @NetSuiteId = '12345';
 
     Only a row still in PRN changes, so calling it twice does nothing extra.
     Returns one row: RowsUpdated (1 = set to XFR now, 0 = wasn't PRN / not found).
@@ -17,7 +17,7 @@
     CREATE OR ALTER (SQL Server 2016 SP1+): redeploying keeps existing GRANTs.
     Needs schema ns (create_schema_ns.sql, owned by dbo).
 */
-CREATE OR ALTER PROCEDURE ns.usp_MarkInvoiceTransferredToNetSuite
+CREATE OR ALTER PROCEDURE ns.mark_invoice_transferred_to_netsuite
     @InvoiceNumber varchar(12),
     @NetSuiteId    varchar(20) = NULL
 AS
@@ -27,7 +27,7 @@ BEGIN
 
     IF @InvoiceNumber IS NULL OR LTRIM(RTRIM(@InvoiceNumber)) = ''
     BEGIN
-        RAISERROR('usp_MarkInvoiceTransferredToNetSuite: @InvoiceNumber is required.', 16, 1);
+        RAISERROR('mark_invoice_transferred_to_netsuite: @InvoiceNumber is required.', 16, 1);
         RETURN;
     END
 
