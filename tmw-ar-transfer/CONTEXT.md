@@ -13,7 +13,7 @@ and don't change behavior beyond what I ask.
 - `Create-TransferShortcut.ps1` - one-time: creates the .lnk on the desktop and in the script folder.
 - `sql\` - the three stored procedures (schema `ns`, owned by dbo; `create_schema_ns.sql`) every TMW read/write goes through (not deployed yet; until IT deploys them,
   `$TmwSqlMode = 'Tables'` runs the identical SQL inline). Supersedes the old `mark_tmw_invoice_transferred.sql` draft.
-  - `usp_GetInvoiceLinesForNetSuite` - one row per charge line to send (`@InvoiceNumber` / `@Status1` / `@Status2` / `@After`).
+  - `usp_GetInvoiceQueueForNetSuite` - one row per charge line in the send queue (`@Status1` / `@Status2` / `@After`).
   - `usp_GetCompanyForNetSuite` - one `dbo.company` row for a new customer (`@CompanyId`).
   - `usp_MarkInvoiceTransferredToNetSuite` - PRN -> XFR (`@InvoiceNumber`, `@NetSuiteId`), returns `RowsUpdated`.
   Users need only EXECUTE on schema `ns` (no table permissions).
@@ -28,7 +28,7 @@ and don't change behavior beyond what I ask.
   connections elsewhere without IT. Never hardcode secrets; secrets come from the 1Password CLI (`op`) only.
 
 ## How a run works (default / Transfer button)
-1. Query TMW (`usp_GetInvoiceLinesForNetSuite`, via `Get-TmwRowsFromSql`): every invoice in `ivh_invoicestatus IN ('PRN')`
+1. Query TMW (`usp_GetInvoiceQueueForNetSuite`, via `Get-TmwRowsFromSql`): every invoice in `ivh_invoicestatus IN ('PRN')`
    (`$TmwStatusesToSend`). Test modes add a date filter (`ivh_printdate >= @After OR last_updatedate >= @After`).
 2. Connect to NetSuite REST: OAuth 2.0 client credentials (M2M), JWT signed with the key from 1Password item
    "Excel Addin Connection" (fields `client_id`, `certificate_id`, `private_key`, `account_id`). The key is an
@@ -46,9 +46,9 @@ and don't change behavior beyond what I ask.
    `'Tables'` mode). Failure is flagged, never stops the run.
 9. Error log, results CSV, summary email (to `$SummaryEmailTo`), final pop-up when `-Hidden`.
 
-Other entry points (testing): `-InvoiceNumber 1000178B` (one invoice), `-TransferredAfter 2026-12-01`,
+Other entry points (testing): `-TransferredAfter 2026-12-01` (PRN printed/updated on or after a date),
 `-SourceCsv file.csv`; all are dry runs unless `-Apply`. `$TmwSqlMode = 'Procedures'` (the `sql\` procs) or `'Tables'`
-(same SQL inline - current default until the procs are deployed).
+(same SQL inline - fallback; default is `'Procedures'`).
 IT's older `usp_GetInvoiceForNetSuite` / `usp_GetInvoiceDetailForNetSuite` are no longer used by the script.
 
 ## TMW data (column names confirmed from real query output)
