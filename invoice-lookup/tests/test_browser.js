@@ -298,7 +298,7 @@ async function inkPixels(page, idx) {
   await page.click('tr[data-bill="2508"] .nb-attachbtn');
   await (await fc).setFiles(path.join(OUT, 'plain.pdf'));
   await page.waitForSelector('dialog.nb-pdfdlg[open] .nb-pdfov');
-  check('attach viewer title', (await page.textContent('#nbPdfTitle')) === 'Order # EPO-00012345');
+  check('attach viewer title', (await page.textContent('#nbPdfTitle')) === 'PO # EPO-00012345');
   check('attach viewer ok/cancel', (await page.textContent('[data-r="ok"]')) === 'Attach' && await page.isVisible('[data-r="cancel"]'));
   check('attach viewer has no order fields or nav', await page.isHidden('[data-r="fields"]') && await page.isHidden('[data-r="nav"]'));
   await page.click('[data-tool="hl"]');

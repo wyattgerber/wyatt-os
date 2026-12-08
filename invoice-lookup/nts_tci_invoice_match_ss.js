@@ -127,7 +127,7 @@ function (query, record, file, runtime, log) {
         var g = file.load({ id: d.id });
         g.description = describe('MATCHED', d, Number(b.id));
         g.save();
-        log.audit({ title: 'tci invoice attached', details: 'File ' + d.id + ' (invoice ' + d.inv + ') attached to bill ' + b.id + ' (order # ' + b.tranid + ')' });
+        log.audit({ title: 'tci invoice attached', details: 'File ' + d.id + ' (invoice ' + d.inv + ') attached to bill ' + b.id + ' (PO # ' + b.tranid + ')' });
     }
 
     function execute() {

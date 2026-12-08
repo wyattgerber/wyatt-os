@@ -5,10 +5,10 @@
  * and carries the unit # entered at upload onto the bill.
  *
  * People drop invoice PDFs into the "Upload invoices" tab of the vendor invoice
- * lookup (nts_vendor_doc_lookup_sl.js), label each with an order # and, if they
- * like, a unit #. Until a vendor bill with that order # exists, the PDF waits in the
+ * lookup (nts_vendor_doc_lookup_sl.js), label each with a PO # and, if they
+ * like, a unit #. Until a vendor bill with that PO # exists, the PDF waits in the
  * queue. This script runs when a vendor bill is saved: if PDFs are waiting for its
- * order # (the bill's Reference No. / tranid), it
+ * PO # (the bill's Reference No. / tranid), it
  *   - before the save: fills the bill's Unit # from the waiting PDF, but only when the
  *     bill has no unit # of its own (a unit # that came with the bill always wins), and
  *   - after the save: attaches the PDFs to the bill and marks them matched, which
@@ -24,7 +24,7 @@
  *
  * TCI invoices emailed in (nts_tci_invoice_capture_ec.js) wait with INV=<TCI invoice #> instead:
  *   NTSINV|PENDING|ORDER=TCI-F181019237-01|INV=F181019237:01|BY=TCI email
- * Those are matched by INVOICE number, never by order #: when a bill is saved whose INVOICE_FIELD
+ * Those are matched by INVOICE number, never by PO #: when a bill is saved whose INVOICE_FIELD
  * (filled by the TMT integration) holds that invoice #, the PDF is attached to it after the save.
  * If the bill was saved before the email arrived, nts_tci_invoice_match_ss.js attaches it later.
  * DOC_MARK and UNIT_FIELD below must stay identical to the ones in the Suitelet, and
@@ -79,7 +79,7 @@ function (record, query, file, log) {
              + '|BILL=' + billId + '|AT=' + new Date().toISOString().slice(0, 10);
     }
 
-    /** PDFs waiting for this order #, parsed, oldest first (at most MAX_FILES). TCI PDFs (INV=) are skipped. */
+    /** PDFs waiting for this PO #, parsed, oldest first (at most MAX_FILES). TCI PDFs (INV=) are skipped. */
     function findWaiting(order) {
         // LIKE treats _ and % as wildcards, so confirm each hit exactly below.
         var rows = query.runSuiteQL({
@@ -99,7 +99,7 @@ function (record, query, file, log) {
     }
 
     /**
-     * Is there a different bill with this order #? Then we cannot tell which one the
+     * Is there a different bill with this PO #? Then we cannot tell which one the
      * PDF belongs to, so it stays in the queue for a person to sort out.
      */
     function otherBillExists(order, billId) {
@@ -109,7 +109,7 @@ function (record, query, file, log) {
         }).asMappedResults().length > 0;
     }
 
-    /** The order # to act on for this save, or '' when there is nothing to do. */
+    /** The PO # to act on for this save, or '' when there is nothing to do. */
     function orderToMatch(context) {
         var UT = context.UserEventType;
         if (context.type !== UT.CREATE && context.type !== UT.EDIT) return '';
@@ -117,7 +117,7 @@ function (record, query, file, log) {
         var order = norm(context.newRecord.getValue({ fieldId: 'tranid' }));
         if (!order) return '';
 
-        // On edit, only act when the order # itself changed.
+        // On edit, only act when the PO # itself changed.
         if (context.type === UT.EDIT) {
             var before = norm(context.oldRecord.getValue({ fieldId: 'tranid' }));
             if (before === order) return '';
@@ -150,7 +150,7 @@ function (record, query, file, log) {
             rec.setValue({ fieldId: UNIT_FIELD, value: withUnit.unit });
             log.audit({
                 title: 'vendor doc unit set',
-                details: 'Order # ' + order + ': unit # ' + withUnit.unit + ' taken from file ' + withUnit.id
+                details: 'PO # ' + order + ': unit # ' + withUnit.unit + ' taken from file ' + withUnit.id
             });
         } catch (e) {
             log.error({ title: 'vendor doc unit failed', details: e.name + ': ' + e.message });
@@ -231,7 +231,7 @@ function (record, query, file, log) {
 
     /** After the bill is saved: attach the waiting PDFs and take them out of the queue. */
     function afterSubmit(context) {
-        // TCI invoices, by invoice #. On its own so a problem here never stops the order # matching.
+        // TCI invoices, by invoice #. On its own so a problem here never stops the PO # matching.
         try {
             attachByInvoice(context);
         } catch (e) {
@@ -249,7 +249,7 @@ function (record, query, file, log) {
             if (otherBillExists(order, billId)) {
                 log.audit({
                     title: 'vendor doc match skipped',
-                    details: 'Order # ' + order + ' is used by more than one bill; ' + mine.length + ' PDF(s) left in the queue.'
+                    details: 'PO # ' + order + ' is used by more than one bill; ' + mine.length + ' PDF(s) left in the queue.'
                 });
                 return;
             }
@@ -269,7 +269,7 @@ function (record, query, file, log) {
 
                     log.audit({
                         title: 'vendor doc attached',
-                        details: 'File ' + d.id + ' attached to bill ' + billId + ' (order # ' + order + ')'
+                        details: 'File ' + d.id + ' attached to bill ' + billId + ' (PO # ' + order + ')'
                     });
                 } catch (e) {
                     log.error({ title: 'vendor doc attach failed', details: 'File ' + d.id + ' :: ' + e.name + ': ' + e.message });

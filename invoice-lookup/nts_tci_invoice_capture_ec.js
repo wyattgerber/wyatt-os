@@ -12,8 +12,8 @@
  * so it shows in the lookup's Missing Invoices tab straight away, and waits there until the TMT
  * integration sends the bill. The bill carries the same invoice # ("Invoice # (TMT)"), so it is
  * attached by invoice #: by nts_vendor_doc_match_ue.js when the bill is saved, or by
- * nts_tci_invoice_match_ss.js when the bill was already there. The order # is a stand-in
- * (TCI-<invoice #>) until then; once attached it becomes the bill's order #.
+ * nts_tci_invoice_match_ss.js when the bill was already there. The PO # is a stand-in
+ * (TCI-<invoice #>) until then; once attached it becomes the bill's PO #.
  *
  * Only email from ALLOWED_SENDERS whose subject is a TCI invoice subject is used; anything else
  * is ignored (and logged). If a TCI invoice cannot be saved, the PDF is emailed to ALERT_TO so it
@@ -53,7 +53,7 @@ var REQUIRED_TEXT = 'truckcentersinc.com';
 // TCI's subject; the first group is the invoice #, e.g. F181019237:01.
 var SUBJECT_INVOICE = /Truck Centers,? Inc\.? Invoice\s+([A-Z]{0,3}[0-9]{5,}(?::[0-9]{1,3})?)/i;
 
-// The stand-in order # (TCI-F181019237-01) shown in Missing Invoices until the PDF is attached.
+// The stand-in PO # (TCI-F181019237-01) shown in Missing Invoices until the PDF is attached.
 var ORDER_PLACEHOLDER_PREFIX = 'TCI-';
 
 // Shown as "Uploaded by" in the lookup.
