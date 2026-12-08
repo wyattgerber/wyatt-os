@@ -42,7 +42,13 @@ const baseSl = fs.readFileSync(BASE_SL, 'utf8');
   // The UE script's only change: TCI PDFs (INV=) are left to nts_tci_invoice_match_ss.js.
   const base = fs.readFileSync(BASE_UE, 'utf8');
   const code = t => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '').replace(/\s+/g, ' ');
-  check('UE script: only change is skipping TCI PDFs', code(ueText) === code(base).replace("d.order === order) {", "d.order === order && !d.inv) {"));
+  // Strip the new invoice-# block, its constant and its call; what is left must be the original
+  // (apart from skipping INV= PDFs in the order-# matching).
+  const stripped = ueText
+    .replace(/\/\*\* F181019237:01 -> F18101923701[\s\S]*?(?=\/\*\* After the bill is saved: attach the waiting PDFs)/, '')
+    .replace(/\s*\/\/ TCI invoices, by invoice #\.[\s\S]*?\}\s*catch \(e\) \{[\s\S]*?\}\s*(?=try \{)/, '\n        ')
+    .replace(/\s*\/\/ The bill's vendor invoice # field[\s\S]*?var INVOICE_FIELD = '[^']*';/, '');
+  check('UE script: original order-# matching untouched (only skips INV= PDFs)', code(stripped) === code(base).replace("d.order === order) {", "d.order === order && !d.inv) {"));
 }
 
 // ---- 2. log titles: only additions ----

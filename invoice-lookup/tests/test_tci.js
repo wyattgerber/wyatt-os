@@ -146,8 +146,8 @@ function matcher(o) {
   const modules = {
     'N/query': { runSuiteQL({ query: q, params }) {
       let rows = [];
-      if (/^SELECT id, name, description FROM file WHERE description LIKE \? AND description LIKE \? ORDER BY id/.test(q)) {
-        rows = Object.keys(files).map(Number).sort((a, b) => a - b).filter(id => like(files[id].description, params[0]) && like(files[id].description, params[1])).map(id => ({ id, name: files[id].name, description: files[id].description }));
+      if (/^SELECT id, description FROM file WHERE description LIKE \? AND description LIKE \? ORDER BY id/.test(q)) {
+        rows = Object.keys(files).map(Number).sort((a, b) => a - b).filter(id => like(files[id].description, params[0]) && like(files[id].description, params[1])).map(id => ({ id, description: files[id].description }));
       } else if (/FROM file WHERE description LIKE \? AND id < \?/.test(q)) {
         rows = Object.keys(files).map(Number).filter(id => id < params[1] && like(files[id].description, params[0])).map(id => ({ id, description: files[id].description }));
       } else if (/FROM file WHERE description LIKE \? AND id <> \?/.test(q)) {
@@ -164,10 +164,6 @@ function matcher(o) {
     } },
     'N/record': { Type: { VENDOR_BILL: 'vendorbill' }, attach(x) { if (o.attachThrows) throw new Error('no permission'); st.attached.push({ file: x.record.id, bill: x.to.id }); } },
     'N/file': { load({ id }) { const f = files[id]; return { id, name: f.name, folder: f.folder, description: f.description, save() { files[id].name = this.name; files[id].description = this.description; return id; } }; } },
-    'N/https': {
-      createSecureString({ input }) { return { secure: input }; },
-      get(x) { st.gets.push(x); if (!o.api) throw new Error('no api'); return o.api(x); }
-    },
     'N/runtime': { getCurrentScript: () => ({ getRemainingUsage: () => st.usage }) },
     'N/log': { audit: (x) => st.logs.push(x), error: (x) => st.logs.push(Object.assign({ error: true }, x)), debug: () => {} }
   };
@@ -177,74 +173,35 @@ function matcher(o) {
   st.parse = id => parse(files[id].description);
   return st;
 }
-const LOOKUP_ON = s => s.replace("var TMT_LOOKUP_URL = '';", "var TMT_LOOKUP_URL = 'https://api.example/tmt/VendorInvoice?$filter=InvoiceNumber eq \\'{invoice}\\'';");
-const waiting = (id, inv, order) => ({ id, name: (order || 'TCI-' + inv.replace(/:/g, '-')) + '__' + inv.replace(/:/g, '') + '.pdf',
-  description: 'NTSINV|PENDING|ORDER=' + (order || 'TCI-' + inv.replace(/:/g, '-')) + '|INV=' + inv + '|BY=TCI email' });
+const waiting = (id, inv) => ({ id, name: 'TCI-' + inv.replace(/:/g, '-') + '__' + inv.replace(/:/g, '') + '.pdf',
+  description: 'NTSINV|PENDING|ORDER=TCI-' + inv.replace(/:/g, '-') + '|INV=' + inv + '|BY=TCI email' });
 
 {
-  const st = matcher({ files: [waiting(101, 'F181019237:01')], bills: [{ id: 2601, tranid: 'ERO-00006626', refs: ['F18101923701'] }] });
-  check('by invoice #: attached (F181019237:01 = F18101923701)', st.attached.length === 1 && st.attached[0].bill === 2601);
+  const st = matcher({ files: [waiting(101, 'F181019237:01')], bills: [{ id: 2601, tranid: 'EPO-00020820', refs: ['F181019237:01'] }] });
+  check('bill already there: attached by invoice #', st.attached.length === 1 && st.attached[0].bill === 2601);
   const d = st.parse(101);
-  check('by invoice #: marked matched with the bill\'s order #', d.state === 'MATCHED' && d.order === 'ERO-00006626' && d.bill === '2601' && d.inv === 'F181019237:01' && /^\d{4}-\d\d-\d\d$/.test(d.at), st.desc(101));
-  check('by invoice #: bills limited to the last 365 days', /t\.trandate >= SYSDATE - 365/.test(st.invQuery));
-  check('lookup off: TMT not asked', st.gets.length === 0);
+  check('marked matched, order # becomes the bill\'s', d.state === 'MATCHED' && d.order === 'EPO-00020820' && d.bill === '2601' && d.inv === 'F181019237:01' && /^\d{4}-\d\d-\d\d$/.test(d.at), st.desc(101));
+  check('looks in Invoice # (TMT), last 365 days', /custbody_tmt_invoice_number/.test(st.invQuery) && /t\.trandate >= SYSDATE - 365/.test(st.invQuery));
+}
+{
+  const st = matcher({ files: [waiting(101, 'F181019237:01')], bills: [{ id: 2601, tranid: 'EPO-1', refs: ['F18101923701'] }] });
+  check('invoice # compared without punctuation', st.attached.length === 1);
 }
 {
   const st = matcher({ files: [waiting(101, 'F181019237:01'), waiting(102, 'F181019237:01')] });
   check('second copy of an invoice: DUPLICATE', st.parse(102).state === 'DUPLICATE' && st.parse(101).state === 'PENDING');
 }
 {
-  const st = matcher({ files: [waiting(101, 'F181019237:01')] });
-  check('lookup off, no bill: keeps waiting', st.desc(101) === waiting(101, 'F181019237:01').description && st.attached.length === 0);
-}
-{
-  const st = matcher({ patch: LOOKUP_ON, files: [waiting(103, 'F181019239:01')],
-    bills: [{ id: 2603, tranid: 'ERO-00006604', refs: [] }],
-    api: () => ({ code: 200, body: JSON.stringify({ value: [{ InvoiceNumber: 'F181019239:01', PoNumber: 'ero-00006604' }] }) }) });
-  const g = st.gets[0] || {};
-  check('lookup: asks TMT for the invoice', /InvoiceNumber eq 'F181019239%3A01'/.test(g.url), g.url);
-  check('lookup: key from the API Secret, never in the file', g.headers && g.headers['X-API-Key'] && g.headers['X-API-Key'].secure === '{custsecret_nts_tmt_po_lookup}');
-  check('lookup: PO found, file renamed, attached to the PO\'s bill', st.attached.length === 1 && st.attached[0].bill === 2603 && st.files[103].name === 'ERO-00006604__F18101923901.pdf', st.files[103].name);
-  check('lookup: matched description', st.parse(103).state === 'MATCHED' && st.parse(103).order === 'ERO-00006604');
-  check('lookup: logged', st.logs.some(l => l.title === 'tci po found'));
-}
-{
-  // ERO-00006626 has two TCI invoices; one bill with no invoice # on it: cannot tell, both wait.
-  const st = matcher({ patch: LOOKUP_ON, files: [waiting(104, 'F181019237:01'), waiting(105, 'F181019238:01')],
-    bills: [{ id: 2604, tranid: 'ERO-00006626', refs: [] }],
-    api: () => ({ code: 200, body: JSON.stringify({ value: [{ PoNumber: 'ERO-00006626' }] }) }) });
-  check('two invoices on one PO, bill without invoice #: neither attached', st.attached.length === 0);
-  check('...both now carry the PO #', st.parse(104).order === 'ERO-00006626' && st.parse(105).order === 'ERO-00006626' && st.parse(104).state === 'PENDING');
-}
-{
-  const st = matcher({ patch: LOOKUP_ON, files: [waiting(106, 'F181019238:01')],
-    bills: [{ id: 2605, tranid: 'ERO-00006626', refs: ['F18101923701'] }],
-    api: () => ({ code: 200, body: JSON.stringify({ value: [{ PoNumber: 'ERO-00006626' }] }) }) });
-  check('PO\'s bill carries a different invoice #: not attached', st.attached.length === 0 && st.parse(106).state === 'PENDING');
-}
-{
-  const st = matcher({ files: [waiting(107, 'F181019238:01', 'ERO-00006626')], bills: [{ id: 2606, tranid: 'ERO-00006626', refs: [] }, { id: 2607, tranid: 'ERO-00006626', refs: [] }] });
-  check('two bills share the PO: not attached', st.attached.length === 0);
+  const st = matcher({ files: [waiting(103, 'F181019239:01')], bills: [{ id: 2603, tranid: 'EPO-2', refs: ['F181019238:01'] }] });
+  check('no bill with that invoice # yet: keeps waiting', st.attached.length === 0 && st.desc(103) === waiting(103, 'F181019239:01').description);
 }
 {
   const st = matcher({ files: [waiting(108, 'F181019237:01')], bills: [{ id: 2608, tranid: 'A', refs: ['F181019237:01'] }, { id: 2609, tranid: 'B', refs: ['F181019237-01'] }] });
   check('invoice # on two bills: needs review, not attached', st.attached.length === 0 && st.logs.some(l => l.title === 'tci invoice needs review'));
 }
 {
-  const st = matcher({ patch: LOOKUP_ON, files: [waiting(109, 'F181019239:01')], api: () => ({ code: 500, body: '' }) });
-  check('TMT error: logged, file untouched', st.logs.some(l => l.error && l.title === 'tci match failed' && /answered 500/.test(l.details)) && st.desc(109) === waiting(109, 'F181019239:01').description);
-}
-{
-  const st = matcher({ patch: LOOKUP_ON, files: [waiting(110, 'F181019239:01')], api: () => ({ code: 200, body: JSON.stringify({ value: [{ PoNumber: 'ERO-1' }, { PoNumber: 'ERO-2' }] }) }) });
-  check('TMT gives two POs: left alone, logged', st.parse(110).order === 'TCI-F181019239-01' && st.logs.some(l => l.title === 'tci po lookup ambiguous'));
-}
-{
-  const st = matcher({ patch: LOOKUP_ON, files: [waiting(111, 'F181019239:01')], api: () => ({ code: 200, body: JSON.stringify({ value: [] }) }) });
-  check('TMT does not know it yet: keeps waiting', st.parse(111).order === 'TCI-F181019239-01' && st.parse(111).state === 'PENDING');
-}
-{
-  const st = matcher({ files: [waiting(112, 'F181019237:01')], bills: [{ id: 2610, tranid: 'ERO-00006626', refs: ['F181019237:01'] }], attachThrows: true });
-  check('attach fails: stays waiting', st.parse(112).state === 'PENDING' && st.logs.some(l => l.error));
+  const st = matcher({ files: [waiting(112, 'F181019237:01')], bills: [{ id: 2610, tranid: 'EPO-3', refs: ['F181019237:01'] }], attachThrows: true });
+  check('attach fails: stays waiting, logged', st.parse(112).state === 'PENDING' && st.logs.some(l => l.error && l.title === 'tci match failed'));
 }
 {
   const st = matcher({ files: [waiting(113, 'F1:01'), waiting(114, 'F2:01')], usage: 100 });
@@ -257,24 +214,62 @@ const waiting = (id, inv, order) => ({ id, name: (order || 'TCI-' + inv.replace(
 }
 
 // =====================================================================
-// 3. The bill-save script leaves TCI PDFs alone
+// 3. The bill-save script: TCI PDFs by invoice #, never by order #
 // =====================================================================
-{
-  const docs = [
-    { id: 201, description: 'NTSINV|PENDING|ORDER=ERO-00006626|INV=F181019237:01|BY=TCI email' },
-    { id: 202, description: 'NTSINV|PENDING|ORDER=ERO-00006626|BY=Some Person' }
-  ];
-  const attached = [];
+function billSave(o) {
+  const docs = o.docs, attached = [], saved = {}, logs = [], queries = [];
+  const like = (str, pat) => new RegExp('^' + pat.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*') + '$', 's').test(str);
   const modules = {
-    'N/query': { runSuiteQL: ({ query: q }) => ({ asMappedResults: () => /FROM file/.test(q) ? docs : [] }) },
+    'N/query': { runSuiteQL: ({ query: q, params }) => {
+      queries.push(q);
+      let rows = [];
+      if (/FROM file WHERE description LIKE \? AND description LIKE \?/.test(q)) rows = docs.filter(d => like(d.description, params[0]) && like(d.description, params[1]));
+      else if (/FROM file WHERE description LIKE \?/.test(q)) rows = docs.filter(d => like(d.description, params[0]));
+      else if (/REGEXP_REPLACE/.test(q)) rows = (o.otherBills || []).filter(b => b.inv.replace(/[^A-Z0-9]/g, '') === params[1] && b.id !== params[0]);
+      else if (/UPPER\(tranid\) = \?/.test(q)) rows = [];
+      return { asMappedResults: () => rows };
+    } },
     'N/record': { Type: { VENDOR_BILL: 'vendorbill' }, attach: x => attached.push(x.record.id) },
-    'N/file': { load: ({ id }) => ({ id, save() {} }) },
-    'N/log': { audit() {}, error() {}, debug() {} }
+    'N/file': { load: ({ id }) => ({ id, description: '', save() { saved[id] = this.description; } }) },
+    'N/log': { audit: x => logs.push(x), error: x => logs.push(x), debug() {} }
   };
   const ue = load(path.join(DIR, 'nts_vendor_doc_match_ue.js'), { modules });
-  const ctx = { type: 'create', UserEventType: { CREATE: 'create', EDIT: 'edit' }, newRecord: { id: 3001, getValue: () => 'ERO-00006626' } };
-  ue.afterSubmit(ctx);
-  check('bill save: ordinary PDF attached, TCI PDF left for the scheduled script', JSON.stringify(attached) === '[202]', attached);
+  const vals = { tranid: o.tranid || 'EPO-00020820', custbody_tmt_invoice_number: o.inv };
+  const oldVals = { tranid: o.oldTranid || vals.tranid, custbody_tmt_invoice_number: o.oldInv };
+  ue.afterSubmit({ type: o.type || 'create', UserEventType: { CREATE: 'create', EDIT: 'edit' },
+    newRecord: { id: 3001, getValue: ({ fieldId }) => vals[fieldId] }, oldRecord: { getValue: ({ fieldId }) => oldVals[fieldId] } });
+  return { attached, saved, logs, queries };
+}
+const TCI_DOCS = [
+  { id: 201, description: 'NTSINV|PENDING|ORDER=TCI-F181019537-01|INV=F181019537:01|BY=TCI email' },
+  { id: 202, description: 'NTSINV|PENDING|ORDER=TCI-F181019538-01|INV=F181019538:01|BY=TCI email' },
+  { id: 203, description: 'NTSINV|PENDING|ORDER=EPO-00020820|BY=Some Person' }
+];
+{
+  const r = billSave({ docs: TCI_DOCS, inv: 'F181019537:01' });
+  check('TMT bill saved: its TCI PDF attached at once (plus the ordinary upload for its order #)', JSON.stringify(r.attached.sort()) === '[201,203]', r.attached);
+  check('...TCI PDF marked matched with the bill\'s order #', /^NTSINV\|MATCHED\|ORDER=EPO-00020820\|INV=F181019537:01\|BY=TCI email\|BILL=3001\|AT=\d{4}-\d\d-\d\d$/.test(r.saved[201] || ''), r.saved[201]);
+  check('...the other TCI invoice stays waiting', r.attached.indexOf(202) < 0);
+}
+{
+  const r = billSave({ docs: TCI_DOCS.slice(0, 2), inv: 'f18101953701' });
+  check('invoice # compared without punctuation or case', JSON.stringify(r.attached) === '[201]', r.attached);
+}
+{
+  const r = billSave({ docs: [{ id: 204, description: 'NTSINV|PENDING|ORDER=EPO-00020820|INV=F181019999:01|BY=TCI email' }], inv: '' });
+  check('TCI PDF never attached by order # alone', r.attached.length === 0);
+}
+{
+  const r = billSave({ docs: TCI_DOCS, inv: 'F181019537:01', type: 'edit', oldInv: 'F181019537:01' });
+  check('edit without a new invoice # (or order #): nothing to do', r.attached.length === 0);
+}
+{
+  const r = billSave({ docs: TCI_DOCS.slice(0, 2), inv: 'F181019537:01', type: 'edit', oldInv: '' });
+  check('invoice # added on an edit: attached', JSON.stringify(r.attached) === '[201]', r.attached);
+}
+{
+  const r = billSave({ docs: TCI_DOCS.slice(0, 2), inv: 'F181019537:01', otherBills: [{ id: 3002, inv: 'F181019537:01' }] });
+  check('invoice # also on another bill: left for a person', r.attached.length === 0 && r.logs.some(l => l.title === 'vendor doc invoice skipped'));
 }
 
 // =====================================================================
@@ -289,9 +284,9 @@ const waiting = (id, inv, order) => ({ id, name: (order || 'TCI-' + inv.replace(
   const e = makeEnv({ cookieSecret: secret, docs });
   const m = load(path.join(DIR, 'nts_vendor_doc_lookup_sl.js'), e);
   const q = request(m, e, { tab: 'queue' }).body;
-  check('queue: TCI PDF with its bill is not attached on visit', e.attached.length === 0, e.attached);
-  check('queue: says it attaches by itself', /Invoice found\. It attaches within 15 minutes\. TCI invoice F181019239:01\./.test(q));
-  check('queue: TCI PDF still waiting for its PO says so', /TCI invoice F181019237:01, PO # not known yet\./.test(q));
+  check('queue: a TCI PDF is not attached on visit by its order #', e.attached.length === 0, e.attached);
+  check('queue: TCI PDF says it attaches when TMT sends the bill', /TCI invoice F181019237:01: attaches when TMT sends the bill\./.test(q));
+  check('queue: no doubled full stop', !/\.\. TCI/.test(q));
   const s = request(m, e, { s: 'F181019237' }).body;
   check('search finds a TCI PDF by its invoice #', s.indexOf('TCI-F181019237-01__F18101923701.pdf') > 0);
 }

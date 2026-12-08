@@ -21,10 +21,14 @@
  * and once attached
  *   NTSINV|MATCHED|ORDER=EPO-00019653|UNIT=2222|BY=Some Person|BILL=2508|AT=2026-11-10
  * (UNIT is left out when none was entered.)
- * PDFs that also carry INV=<vendor invoice #> (TCI invoices from nts_tci_invoice_capture_ec.js) are
- * left alone here: nts_tci_invoice_match_ss.js attaches those, because one PO can have several
- * TCI invoices and only the invoice # says which bill each belongs to.
- * DOC_MARK and UNIT_FIELD below must stay identical to the ones in the Suitelet.
+ *
+ * TCI invoices emailed in (nts_tci_invoice_capture_ec.js) wait with INV=<TCI invoice #> instead:
+ *   NTSINV|PENDING|ORDER=TCI-F181019237-01|INV=F181019237:01|BY=TCI email
+ * Those are matched by INVOICE number, never by order #: when a bill is saved whose INVOICE_FIELD
+ * (filled by the TMT integration) holds that invoice #, the PDF is attached to it after the save.
+ * If the bill was saved before the email arrived, nts_tci_invoice_match_ss.js attaches it later.
+ * DOC_MARK and UNIT_FIELD below must stay identical to the ones in the Suitelet, and
+ * INVOICE_FIELD to INVOICE_FIELDS in nts_tci_invoice_match_ss.js.
  *
  * DEPLOYMENT (see the notes that came with this file):
  *   Script type    User Event, deployed to Vendor Bill
@@ -46,6 +50,10 @@ function (record, query, file, log) {
 
     // The bill's Unit # custom body field. Set to '' to ignore unit #s entirely.
     var UNIT_FIELD = 'custbody_unit';
+
+    // The bill's vendor invoice # field, filled by the TMT integration ("Invoice # (TMT)"). Waiting
+    // TCI PDFs with this invoice # are attached when the bill is saved. Set to '' to switch that off.
+    var INVOICE_FIELD = 'custbody_tmt_invoice_number';
 
     // Most PDFs attached by a single bill save (keeps well inside governance).
     var MAX_FILES = 10;
@@ -149,8 +157,87 @@ function (record, query, file, log) {
         }
     }
 
+    /** F181019237:01 -> F18101923701 (how invoice #s are compared). */
+    function compact(s) {
+        return norm(s).replace(/[^A-Z0-9]/g, '');
+    }
+
+    /** The invoice # to act on for this save ('' = nothing to do): on create, or when it changed. */
+    function invoiceToMatch(context) {
+        if (!INVOICE_FIELD) return '';
+        var UT = context.UserEventType;
+        if (context.type !== UT.CREATE && context.type !== UT.EDIT) return '';
+        var inv = norm(context.newRecord.getValue({ fieldId: INVOICE_FIELD }));
+        if (!compact(inv)) return '';
+        if (context.type === UT.EDIT && compact(context.oldRecord.getValue({ fieldId: INVOICE_FIELD })) === compact(inv)) return '';
+        return inv;
+    }
+
+    /** TCI PDFs waiting for this invoice #, parsed, oldest first. */
+    function findWaitingByInvoice(inv) {
+        var out = [];
+        query.runSuiteQL({
+            query: 'SELECT id, description FROM file WHERE description LIKE ? AND description LIKE ? ORDER BY id',
+            params: [DOC_MARK + 'PENDING|%', '%|INV=%']
+        }).asMappedResults().forEach(function (r) {
+            var d = parse(r.description);
+            if (d && d.state === 'PENDING' && d.inv && compact(d.inv) === compact(inv)) {
+                d.id = Number(r.id);
+                out.push(d);
+            }
+        });
+        return out.slice(0, MAX_FILES);
+    }
+
+    /** Does a different vendor bill carry this invoice # too? Then a person decides. */
+    function otherBillHasInvoice(inv, billId) {
+        return query.runSuiteQL({
+            query: "SELECT id FROM transaction WHERE type = 'VendBill' AND id <> ? AND REGEXP_REPLACE(UPPER(" + INVOICE_FIELD + "), '[^A-Z0-9]', '') = ?",
+            params: [Number(billId || 0), compact(inv)]
+        }).asMappedResults().length > 0;
+    }
+
+    /** After the save: attach the TCI PDFs waiting for this bill's invoice #. */
+    function attachByInvoice(context) {
+        var inv = invoiceToMatch(context);
+        if (!inv) return;
+
+        var billId = context.newRecord.id;
+        var mine = findWaitingByInvoice(inv);
+        if (!mine.length) return;
+
+        if (otherBillHasInvoice(inv, billId)) {
+            log.audit({ title: 'vendor doc invoice skipped', details: 'Invoice # ' + inv + ' is on more than one bill; ' + mine.length + ' PDF(s) left in the queue.' });
+            return;
+        }
+
+        var order = norm(context.newRecord.getValue({ fieldId: 'tranid' }));
+        mine.forEach(function (d) {
+            try {
+                record.attach({
+                    record: { type: 'file', id: d.id },
+                    to: { type: record.Type.VENDOR_BILL, id: Number(billId) }
+                });
+                var f = file.load({ id: d.id });
+                f.description = DOC_MARK + 'MATCHED|ORDER=' + (order || d.order) + (d.unit ? '|UNIT=' + d.unit : '') + '|INV=' + d.inv
+                              + '|BY=' + (d.by || '') + '|BILL=' + billId + '|AT=' + new Date().toISOString().slice(0, 10);
+                f.save();
+                log.audit({ title: 'vendor doc invoice attached', details: 'File ' + d.id + ' (invoice ' + d.inv + ') attached to bill ' + billId });
+            } catch (e) {
+                log.error({ title: 'vendor doc attach failed', details: 'File ' + d.id + ' :: ' + e.name + ': ' + e.message });
+            }
+        });
+    }
+
     /** After the bill is saved: attach the waiting PDFs and take them out of the queue. */
     function afterSubmit(context) {
+        // TCI invoices, by invoice #. On its own so a problem here never stops the order # matching.
+        try {
+            attachByInvoice(context);
+        } catch (e) {
+            log.error({ title: 'vendor doc invoice match failed', details: e.name + ': ' + e.message });
+        }
+
         try {
             var order = orderToMatch(context);
             if (!order) return;

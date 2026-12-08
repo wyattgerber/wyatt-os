@@ -259,10 +259,6 @@ function (search, file, record, query, runtime, format, crypto, encode, log, url
     // ---------------------------------------------------------------------
     var DOC_MARK = 'NTSINV|';
 
-    // TCI invoices emailed in (nts_tci_invoice_capture_ec.js) wait with a stand-in order # that starts
-    // with this until their PO # is known. Must match ORDER_PLACEHOLDER_PREFIX in that script and in
-    // nts_tci_invoice_match_ss.js.
-    var TCI_ORDER_PREFIX = 'TCI-';
 
     // Largest PDF accepted, in bytes. The file is sent to NetSuite in a web request,
     // which has its own size cap, so keep this modest.
@@ -3266,7 +3262,7 @@ document.addEventListener("click",function(ev){
         var swept = 0, left = [];
         rows.forEach(function (r) {
             var m = bills[r.order] || [];
-            // TCI invoice PDFs (INV=) are attached by nts_tci_invoice_match_ss.js, which can tell several invoices on one PO apart.
+            // TCI invoice PDFs (INV=) are matched by invoice #, by nts_vendor_doc_match_ue.js / nts_tci_invoice_match_ss.js.
             if (m.length === 1 && swept < SWEEP_MAX && !r.inv) {
                 try {
                     attachDoc(r.id, m[0].id, r.order, r.by, r.unit);
@@ -4238,10 +4234,10 @@ document.addEventListener("click",function(e){
             sortWaiting(q.pending, sortFor(SORT_WAITING)).forEach(function (r) {
                 var status = r.billCount > 1
                     ? 'Needs review. ' + r.billCount + ' invoices use this order #.'
-                    : r.billCount === 1 ? (r.inv ? 'Invoice found. It attaches within 15 minutes.' : 'Invoice found. Reload this page to attach it.')
+                    : r.billCount === 1 && !r.inv ? 'Invoice found. Reload this page to attach it.'
                     : waitingText(r.age);
-                // TCI invoices: say which, and whether its PO # is still being looked up.
-                if (r.inv) status += ' TCI invoice ' + r.inv + (String(r.order).indexOf(TCI_ORDER_PREFIX) === 0 ? ', PO # not known yet.' : '.');
+                // TCI invoices are matched by their invoice # when TMT sends the bill.
+                if (r.inv) status = status.replace(/\.$/, '') + '. TCI invoice ' + r.inv + ': attaches when TMT sends the bill.';
                 h += '<tr><td class="nb-strong" id="ord' + r.id + '">' + esc(r.order) + '</td>'
                    + (UNIT_COL ? '<td id="unit' + r.id + '">' + (r.unit ? esc(r.unit) : '&mdash;') + '</td>' : '')
                    + '<td><a target="_blank" rel="noopener" href="' + esc(self()) + '&mode=file&id=' + r.id + '">' + esc(r.name) + '</a></td>'
