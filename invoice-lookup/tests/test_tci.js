@@ -31,6 +31,7 @@ function capture(opts) {
   const g = {
     nlobjSearchFilter: Filter,
     nlapiLogExecution: (level, title, details) => st.logs.push({ level, title, details }),
+    nlapiGetContext: () => ({ getEnvironment: () => opts.env || 'PRODUCTION' }),
     nlapiSearchRecord(type, id, filters) {
       st.searches.push({ type, filters });
       const f = {}; (filters || []).forEach(x => { f[x.name] = x.values; });
@@ -89,6 +90,12 @@ function capture(opts) {
 {
   const st = capture({ from: 'someone@example.com' });
   check('other sender ignored', st.saved.length === 0 && st.logs.some(l => l.title === 'tci email ignored' && /ALLOWED_SENDERS/.test(l.details)));
+}
+{
+  const sb = capture({ from: 'Wyatt.Gerber@nussbaum.com', env: 'SANDBOX' });
+  check('sandbox: test sender accepted', sb.saved.length === 1);
+  const pr = capture({ from: 'wyatt.gerber@nussbaum.com', env: 'PRODUCTION' });
+  check('production: test sender still refused', pr.saved.length === 0 && pr.logs.some(l => /ALLOWED_SENDERS/.test(l.details)));
 }
 {
   const st = capture({ body: 'Please see attached.' });

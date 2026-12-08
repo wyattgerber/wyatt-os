@@ -42,6 +42,10 @@ var PENDING_FOLDER_EXTERNAL_ID = 'NTS_PENDING_VENDOR_INVOICES';
 // redirects them (then the sender stays TCI's own address). Lower case.
 var ALLOWED_SENDERS = ['shopap@nussbaum.com', 'autosend@truckcentersinc.com'];
 
+// Extra senders accepted ONLY in a sandbox account (for testing by forwarding a TCI email from your
+// own mailbox). Ignored in production, so the same file can be uploaded to both. Lower case.
+var SANDBOX_EXTRA_SENDERS = ['wyatt.gerber@nussbaum.com'];
+
 // A forwarded email must also mention TCI's domain (the forwarded "From:" line does), so a
 // stray email from Shop AP with a similar subject is not taken.
 var REQUIRED_TEXT = 'truckcentersinc.com';
@@ -78,7 +82,7 @@ function process(email) {
             nlapiLogExecution('AUDIT', 'tci email ignored', 'Not a TCI invoice subject. From ' + from + ': ' + subject);
             return;
         }
-        if (ALLOWED_SENDERS.indexOf(from) < 0) {
+        if (allowedSenders().indexOf(from) < 0) {
             nlapiLogExecution('AUDIT', 'tci email ignored', 'Sender ' + from + ' is not in ALLOWED_SENDERS. Subject: ' + subject);
             return;
         }
@@ -108,6 +112,13 @@ function process(email) {
         nlapiLogExecution('ERROR', 'tci invoice capture failed', 'Invoice ' + (inv || '?') + ' from ' + from + ' :: ' + msg);
         sendAlert(inv, subject, msg, pdfs);
     }
+}
+
+/** ALLOWED_SENDERS, plus SANDBOX_EXTRA_SENDERS when this is a sandbox account. */
+function allowedSenders() {
+    var env = '';
+    try { env = String(nlapiGetContext().getEnvironment() || '').toUpperCase(); } catch (e) { env = ''; }
+    return env === 'SANDBOX' ? ALLOWED_SENDERS.concat(SANDBOX_EXTRA_SENDERS) : ALLOWED_SENDERS;
 }
 
 /** The sender's address, lower case. */
