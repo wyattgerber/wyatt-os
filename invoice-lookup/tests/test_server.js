@@ -38,14 +38,26 @@ const baseSl = fs.readFileSync(BASE_SL, 'utf8');
   const re = new RegExp("^    var " + k + " = '[^']*';$", 'm');
   check(k + ' line byte-identical to baseline', re.exec(slText)[0] === re.exec(baseSl)[0]);
 });
-check('UE script unchanged', ueText === fs.readFileSync(BASE_UE, 'utf8'));
+{
+  // The UE script's only change: TCI PDFs (INV=) are left to nts_tci_invoice_match_ss.js.
+  const base = fs.readFileSync(BASE_UE, 'utf8');
+  const code = t => t.replace(/PO #/g, 'order #').replace(/Order #/g, 'order #').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '').replace(/\s+/g, ' ');
+  // Strip the new invoice-# block, its constant and its call; what is left must be the original
+  // (apart from skipping INV= PDFs in the order-# matching).
+  const stripped = ueText
+    .replace(/\s*\/\/ One line per save[\s\S]*?catch \(e\) \{ \/\* logging only \*\/ \}/, '')
+    .replace(/\/\*\* F181019237:01 -> F18101923701[\s\S]*?(?=\/\*\* After the bill is saved: attach the waiting PDFs)/, '')
+    .replace(/\s*\/\/ TCI invoices, by invoice #\.[\s\S]*?\}\s*catch \(e\) \{[\s\S]*?\}\s*(?=try \{)/, '\n        ')
+    .replace(/\s*\/\/ The bill's vendor invoice # field[\s\S]*?var INVOICE_FIELD = '[^']*';/, '');
+  check('UE script: original order-# matching untouched (only skips INV= PDFs)', code(stripped) === code(base).replace("d.order === order) {", "d.order === order && !d.inv) {"));
+}
 
 // ---- 2. log titles: only additions ----
 function titles(t) { const s = new Set(); t.replace(/title: '([^']+)'/g, (m, x) => { s.add(x); return m; }); return s; }
 const before = titles(baseSl), after = titles(slText);
 const removed = [...before].filter(x => !after.has(x)), added = [...after].filter(x => !before.has(x));
 check('no log title removed', removed.length === 0, removed.join(', '));
-check('only expected log title added', JSON.stringify(added.sort()) === JSON.stringify(['no invoice access', 'pdf tool file failed', 'vendor subsidiary filter failed']), added.join(', '));
+check('only expected log title added', JSON.stringify(added.sort()) === JSON.stringify(['no invoice access', 'pdf tool file failed', 'tci vendor lookup failed', 'vendor subsidiary filter failed']), added.join(', '));
 
 // ---- 3. toggle placement ----
 function load1(o, patch) { const e = env(o); return { e, m: load(SL, e, patch) }; }
@@ -221,7 +233,7 @@ const PDF64 = Buffer.from('%PDF-1.4\n%test\n').toString('base64');
   const { e, m } = load1();
   const r = request(m, e, { mode: 'attach', bill: '2508', name: 'a.pdf', data: PDF64, notes: '1' }, { method: 'POST' });
   check('attach with notes ok', JSON.parse(r.body).ok, r.body);
-  check('attach with notes logged', e.logs.some(l => l.title === 'invoice attached by drop' && /\(order # EPO-00012345\) with notes added from /.test(l.details)));
+  check('attach with notes logged', e.logs.some(l => l.title === 'invoice attached by drop' && /\(PO # EPO-00012345\) with notes added from /.test(l.details)));
   check('attach attached to bill', e.attached.some(a => a.bill === 2508));
   const r2 = request(m, e, { mode: 'attach', bill: '2508', name: 'b.pdf', data: PDF64 }, { method: 'POST' });
   check('attach without notes: unchanged log text', JSON.parse(r2.body).ok && e.logs.filter(l => l.title === 'invoice attached by drop').pop().details.indexOf('notes') < 0);
@@ -286,7 +298,7 @@ const PDF64 = Buffer.from('%PDF-1.4\n%test\n').toString('base64');
     const sg = JSON.parse(request(m, e, { mode: 'suggest', q: 'EPO' }).body);
     check('sub 1: bill suggestions scoped', !sg.some(x => x.k === 'b' && x.t === 'EPO-00012347'));
     check('sub 1: other-sub invoice not found', /could not find that invoice/.test(request(m, e, { b: '2510' }).body));
-    check('sub 1: own-sub invoice shown', request(m, e, { b: '2508' }).body.indexOf('Order # <span class="nb-keep">EPO-00012345') > 0);
+    check('sub 1: own-sub invoice shown', request(m, e, { b: '2508' }).body.indexOf('PO # <span class="nb-keep">EPO-00012345') > 0);
     check('sub 1: other-sub vendor page not shown', request(m, e, { v: 'WESTCO' }).body.indexOf('<h1 class="nb-headline nb-h1">West Company</h1>') < 0);
     check('sub 1: own vendor page shown', request(m, e, { v: 'ACME' }).body.indexOf('<h1 class="nb-headline nb-h1">Acme Parts</h1>') > 0);
     const miss = request(m, e, { tab: 'missing' }).body;
@@ -397,6 +409,54 @@ const PDF64 = Buffer.from('%PDF-1.4\n%test\n').toString('base64');
     check('scope fields missing: sign-in unavailable', r.indexOf('Sign-in is not available right now') > 0);
     check('scope fields missing: cookie no longer signs in', /Sign in\./.test(request(m, e, {}).body));
   }
+}
+
+// ---- 8. PO #, RO # and Invoice # (TMT) ----
+{
+  const { e, m } = load1();
+  const r = request(m, e, { s: 'EPO' }).body;
+  const head = between(r, '<table class="nb-table nb-bills">', '</thead>');
+  check('columns: PO #, RO #, Invoice #, Unit #', /PO #[\s\S]*RO #[\s\S]*Invoice #[\s\S]*Unit #/.test(head) && head.indexOf('Order #') < 0, head.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '));
+  check('rows show RO # and invoice #', r.indexOf('<td>RO-2508</td><td>INV-2508</td>') > 0);
+  check('invoice # read from Invoice # (TMT), RO # from RO Number (TMT)', e.st.decorateQueries.some(q => /t\.custbody_tmt_invoice_number AS invoice/.test(q) && /t\.custbody_tmt_ro_number AS ro/.test(q)));
+  check('old External ID / PO-Check fields no longer used', !e.queries.some(q => /otherrefnum|t\.externalid/.test(q.q)));
+  check('search label', r.indexOf('Vendor, PO #, RO #, invoice # or unit #') > 0);
+  const byRo = request(m, e, { s: 'RO-2509' }).body;
+  check('search by RO #', /<td class="nb-strong">(?:<a [^>]*>)?EPO-00012346/.test(byRo) && byRo.indexOf('EPO-00012345<') < 0);
+  check('search SQL covers PO, RO, invoice and unit', e.queries.some(q => /UPPER\(t\.tranid\) LIKE \?/.test(q.q) && /UPPER\(t\.custbody_tmt_ro_number\) LIKE \?/.test(q.q) && /UPPER\(t\.custbody_tmt_invoice_number\) LIKE \?/.test(q.q)));
+  const sorted = request(m, e, { s: 'EPO', sort: 'ro', dir: 'asc' }).body;
+  check('sort by RO #', /th class="nb-sortable is-sorted" aria-sort="ascending"><a class="nb-sortlink"[^>]*>RO #/.test(sorted) && e.st.matchQueries.some(q => /t\.custbody_tmt_ro_number ASC/.test(q)));
+  const miss = request(m, e, { tab: 'missing', sort: 'invoice', dir: 'asc' }).body;
+  check('missing documents can sort by invoice # now', /aria-sort="ascending"><a class="nb-sortlink"[^>]*>Invoice #/.test(miss));
+  const sg = JSON.parse(request(m, e, { mode: 'suggest', q: 'EPO-00012345' }).body).find(x => x.k === 'b');
+  check('type-ahead carries RO # and invoice #', sg && sg.ro === 'RO-2508' && sg.r === 'INV-2508', sg);
+  const bill = request(m, e, { b: '2508' }).body;
+  check('invoice page heading says PO #', bill.indexOf('PO # <span class="nb-keep">EPO-00012345') > 0);
+  const up = request(m, e, { tab: 'upload' }).body;
+  check('no "Order #" left on any page', [r, miss, bill, up, request(m, e, { tab: 'queue' }).body].every(h => h.replace(/<script>[\s\S]*?<\/script>/g, '').indexOf('Order #') < 0));
+  check('upload and viewer say PO #', /<th>PO #<\/th>/.test(up) && up.indexOf('for="nbPdfOrder">PO #<') > 0 && up.indexOf('"Add a PO # to every file to continue."') > 0);
+}
+{
+  const { e, m } = load1({ missingFields: ['custbody_tmt_ro_number', 'custbody_tmt_invoice_number'] });
+  const r = request(m, e, { s: 'EPO' }).body;
+  const head = between(r, '<table class="nb-table nb-bills">', '</thead>');
+  check('fields missing in this account: columns hidden, page still works', head.indexOf('RO #') < 0 && head.indexOf('Invoice #') < 0 && /EPO-00012345/.test(r));
+  check('fields missing: only the existence check asks for them', !e.queries.some(q => /custbody_tmt_(ro|invoice)_number AS (?!u )/.test(q.q)));
+}
+{
+  const PDF = 'NTSINV|PENDING|ORDER=TCI-F181019239-01|INV=F181019239:01|BY=TCI email';
+  const docs = [{ id: 901, name: 'TCI-F181019239-01__F18101923901.pdf', createddate: '12/08/2026', description: PDF }];
+  const sec = /var COOKIE_SECRET = '([^']*)';/.exec(slText)[1];
+  const mk = (scope, patch) => { const e = makeEnv({ cookieSecret: sec, docs, scope }); return { e, m: load(SL, e, patch) }; };
+  const shown = ({ e, m }) => request(m, e, { tab: 'queue' }).body.indexOf('TCI-F181019239-01__F18101923901.pdf') > 0;
+  check('TCI PDF: shown to someone with full access', shown(mk({})));
+  check('TCI PDF: shown to someone with TMT and the TCI vendor\'s subsidiary', shown(mk({ subs: '1', groupNames: 'TMT' })));
+  check('TCI PDF: hidden from someone with AP only', !shown(mk({ groupNames: 'AP' })));
+  check('TCI PDF: hidden from someone without the TCI vendor\'s subsidiary', !shown(mk({ subs: '3' })));
+  const bad = mk({ subs: '1' }, s => s.replace("var TCI_VENDOR_ENTITY_ID = 'TRUCEN';", "var TCI_VENDOR_ENTITY_ID = 'NOPE';"));
+  check('TCI vendor not found: hidden, logged', !shown(bad) && bad.e.logs.some(l => l.title === 'tci vendor lookup failed' && /NOPE/.test(l.details)));
+  const own = mk({ subs: '1', groupNames: 'TMT' });
+  check('TCI PDF: badge counts it for that person', /Missing Invoices<span class="nb-badge">1</.test(request(own.m, own.e, { tab: 'queue' }).body));
 }
 
 console.log('server checks: ' + pass + ' passed, ' + fail + ' failed');
