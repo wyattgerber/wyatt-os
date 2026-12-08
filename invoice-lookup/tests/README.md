@@ -11,6 +11,9 @@ node tests/test_browser.js nts_vendor_doc_lookup_sl.js /tmp/pdflibs/node_modules
 - `test_server.js`: protected lines, log titles, AP/TMT toggle placement, `&mode=lib`, uploads and attaches,
   and access scope (subsidiaries and AP/TMT per person). The baseline files are the versions before a change;
   pass the current files twice to skip the "changed since" checks' meaning.
+- `test_tci.js`: the TCI invoice email capture (`nts_tci_invoice_capture_ec.js`, SuiteScript 1.0, with a fake of the
+  `nlapi...` functions) and `nts_tci_invoice_match_ss.js` (match by invoice #, TMT PO # lookup, duplicates, two
+  invoices on one PO), plus the UE and lookup leaving TCI PDFs to it. Run: `node tests/test_tci.js .`
 - `test_browser.js`: drives the real page in Chromium with the real pdf.js and pdf-lib: the toggle, the PDF
   viewer and notes, and the PDFs that get uploaded.
 

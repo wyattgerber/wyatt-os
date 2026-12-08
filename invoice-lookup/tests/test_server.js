@@ -38,7 +38,12 @@ const baseSl = fs.readFileSync(BASE_SL, 'utf8');
   const re = new RegExp("^    var " + k + " = '[^']*';$", 'm');
   check(k + ' line byte-identical to baseline', re.exec(slText)[0] === re.exec(baseSl)[0]);
 });
-check('UE script unchanged', ueText === fs.readFileSync(BASE_UE, 'utf8'));
+{
+  // The UE script's only change: TCI PDFs (INV=) are left to nts_tci_invoice_match_ss.js.
+  const base = fs.readFileSync(BASE_UE, 'utf8');
+  const code = t => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '').replace(/\s+/g, ' ');
+  check('UE script: only change is skipping TCI PDFs', code(ueText) === code(base).replace("d.order === order) {", "d.order === order && !d.inv) {"));
+}
 
 // ---- 2. log titles: only additions ----
 function titles(t) { const s = new Set(); t.replace(/title: '([^']+)'/g, (m, x) => { s.add(x); return m; }); return s; }

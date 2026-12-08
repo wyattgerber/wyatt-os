@@ -21,6 +21,9 @@
  * and once attached
  *   NTSINV|MATCHED|ORDER=EPO-00019653|UNIT=2222|BY=Some Person|BILL=2508|AT=2026-11-10
  * (UNIT is left out when none was entered.)
+ * PDFs that also carry INV=<vendor invoice #> (TCI invoices from nts_tci_invoice_capture_ec.js) are
+ * left alone here: nts_tci_invoice_match_ss.js attaches those, because one PO can have several
+ * TCI invoices and only the invoice # says which bill each belongs to.
  * DOC_MARK and UNIT_FIELD below must stay identical to the ones in the Suitelet.
  *
  * DEPLOYMENT (see the notes that came with this file):
@@ -68,7 +71,7 @@ function (record, query, file, log) {
              + '|BILL=' + billId + '|AT=' + new Date().toISOString().slice(0, 10);
     }
 
-    /** PDFs waiting for this order #, parsed, oldest first (at most MAX_FILES). */
+    /** PDFs waiting for this order #, parsed, oldest first (at most MAX_FILES). TCI PDFs (INV=) are skipped. */
     function findWaiting(order) {
         // LIKE treats _ and % as wildcards, so confirm each hit exactly below.
         var rows = query.runSuiteQL({
@@ -79,7 +82,7 @@ function (record, query, file, log) {
         var out = [];
         rows.forEach(function (r) {
             var d = parse(r.description);
-            if (d && d.state === 'PENDING' && d.order === order) {
+            if (d && d.state === 'PENDING' && d.order === order && !d.inv) {
                 d.id = Number(r.id);
                 out.push(d);
             }
