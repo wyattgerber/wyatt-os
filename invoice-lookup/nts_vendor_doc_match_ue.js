@@ -251,6 +251,15 @@ function (record, query, file, log) {
 
     /** After the bill is saved: attach the waiting PDFs and take them out of the queue. */
     function afterSubmit(context) {
+        // One line per save (Debug log level), so an empty log means this script did not run at all.
+        try {
+            var nr = context.newRecord, or = context.oldRecord;
+            log.debug({ title: 'vendor doc match run', details: 'Bill ' + nr.id + ' ' + context.type
+                + ': PO # ' + (nr.getValue({ fieldId: 'tranid' }) || '(not in this save)')
+                + (INVOICE_FIELD ? ', invoice # ' + (or ? '"' + (or.getValue({ fieldId: INVOICE_FIELD }) || '') + '" -> ' : '')
+                    + '"' + (nr.getValue({ fieldId: INVOICE_FIELD }) || '') + '"' : '') });
+        } catch (e) { /* logging only */ }
+
         // TCI invoices, by invoice #. On its own so a problem here never stops the PO # matching.
         try {
             attachByInvoice(context);

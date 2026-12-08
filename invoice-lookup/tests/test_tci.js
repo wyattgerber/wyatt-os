@@ -289,6 +289,11 @@ const TCI_DOCS = [
   check('inline edit of another field: nothing to do', r.attached.length === 0);
 }
 {
+  const r = billSave({ docs: TCI_DOCS.slice(0, 2), inv: 'F181019537:01', type: 'edit', oldInv: '' });
+  const run = r.logs.find(l => l.title === 'vendor doc match run') || {};
+  check('every save writes a debug line with the invoice # before and after', /^Bill 3001 edit: PO # EPO-00020820, invoice # "" -> "F181019537:01"$/.test(run.details || ''), run.details);
+}
+{
   const r = billSave({ docs: TCI_DOCS.slice(0, 2), inv: 'F181019999:01' });
   check('no PDF waiting for that invoice #: says so in the debug log', r.attached.length === 0 && r.logs.some(l => l.title === 'vendor doc invoice check'));
 }

@@ -45,6 +45,7 @@ const baseSl = fs.readFileSync(BASE_SL, 'utf8');
   // Strip the new invoice-# block, its constant and its call; what is left must be the original
   // (apart from skipping INV= PDFs in the order-# matching).
   const stripped = ueText
+    .replace(/\s*\/\/ One line per save[\s\S]*?catch \(e\) \{ \/\* logging only \*\/ \}/, '')
     .replace(/\/\*\* F181019237:01 -> F18101923701[\s\S]*?(?=\/\*\* After the bill is saved: attach the waiting PDFs)/, '')
     .replace(/\s*\/\/ TCI invoices, by invoice #\.[\s\S]*?\}\s*catch \(e\) \{[\s\S]*?\}\s*(?=try \{)/, '\n        ')
     .replace(/\s*\/\/ The bill's vendor invoice # field[\s\S]*?var INVOICE_FIELD = '[^']*';/, '');
