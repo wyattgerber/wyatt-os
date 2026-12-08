@@ -162,15 +162,32 @@ function (record, query, file, log) {
         return norm(s).replace(/[^A-Z0-9]/g, '');
     }
 
-    /** The invoice # to act on for this save ('' = nothing to do): on create, or when it changed. */
+    /**
+     * The invoice # to act on for this save ('' = nothing to do): on create, or when it changed on
+     * an edit, including an inline edit (XEDIT: a field changed on the bill's view page, or by a
+     * mass update), where newRecord holds only the fields that changed.
+     */
     function invoiceToMatch(context) {
         if (!INVOICE_FIELD) return '';
         var UT = context.UserEventType;
-        if (context.type !== UT.CREATE && context.type !== UT.EDIT) return '';
+        var t = context.type;
+        if (t !== UT.CREATE && t !== UT.EDIT && t !== UT.XEDIT) return '';
+        if (t === UT.XEDIT) {
+            var changed = context.newRecord.getFields ? context.newRecord.getFields() : [];
+            if (changed.indexOf(INVOICE_FIELD) < 0) return '';
+        }
         var inv = norm(context.newRecord.getValue({ fieldId: INVOICE_FIELD }));
         if (!compact(inv)) return '';
-        if (context.type === UT.EDIT && compact(context.oldRecord.getValue({ fieldId: INVOICE_FIELD })) === compact(inv)) return '';
+        if (t !== UT.CREATE && compact(context.oldRecord.getValue({ fieldId: INVOICE_FIELD })) === compact(inv)) return '';
         return inv;
+    }
+
+    /** The bill's PO # (tranid). An inline edit does not carry it, so it is read from the bill. */
+    function billPo(context) {
+        var po = norm(context.newRecord.getValue({ fieldId: 'tranid' }));
+        if (po) return po;
+        var rows = query.runSuiteQL({ query: 'SELECT tranid FROM transaction WHERE id = ?', params: [Number(context.newRecord.id)] }).asMappedResults();
+        return rows.length ? norm(rows[0].tranid) : '';
     }
 
     /** TCI PDFs waiting for this invoice #, parsed, oldest first. */
@@ -204,14 +221,17 @@ function (record, query, file, log) {
 
         var billId = context.newRecord.id;
         var mine = findWaitingByInvoice(inv);
-        if (!mine.length) return;
+        if (!mine.length) {
+            log.debug({ title: 'vendor doc invoice check', details: 'Bill ' + billId + ' (' + context.type + '): no TCI PDF is waiting for invoice # ' + inv + '.' });
+            return;
+        }
 
         if (otherBillHasInvoice(inv, billId)) {
             log.audit({ title: 'vendor doc invoice skipped', details: 'Invoice # ' + inv + ' is on more than one bill; ' + mine.length + ' PDF(s) left in the queue.' });
             return;
         }
 
-        var order = norm(context.newRecord.getValue({ fieldId: 'tranid' }));
+        var order = billPo(context);
         mine.forEach(function (d) {
             try {
                 record.attach({

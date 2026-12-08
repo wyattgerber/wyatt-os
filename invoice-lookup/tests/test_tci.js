@@ -234,17 +234,21 @@ function billSave(o) {
       else if (/FROM file WHERE description LIKE \?/.test(q)) rows = docs.filter(d => like(d.description, params[0]));
       else if (/REGEXP_REPLACE/.test(q)) rows = (o.otherBills || []).filter(b => b.inv.replace(/[^A-Z0-9]/g, '') === params[1] && b.id !== params[0]);
       else if (/UPPER\(tranid\) = \?/.test(q)) rows = [];
+      else if (/^SELECT tranid FROM transaction WHERE id = \?/.test(q)) rows = [{ tranid: 'EPO-00020713' }];
       return { asMappedResults: () => rows };
     } },
     'N/record': { Type: { VENDOR_BILL: 'vendorbill' }, attach: x => attached.push(x.record.id) },
     'N/file': { load: ({ id }) => ({ id, description: '', save() { saved[id] = this.description; } }) },
-    'N/log': { audit: x => logs.push(x), error: x => logs.push(x), debug() {} }
+    'N/log': { audit: x => logs.push(x), error: x => logs.push(x), debug: x => logs.push(x) }
   };
   const ue = load(path.join(DIR, 'nts_vendor_doc_match_ue.js'), { modules });
   const vals = { tranid: o.tranid || 'EPO-00020820', custbody_tmt_invoice_number: o.inv };
   const oldVals = { tranid: o.oldTranid || vals.tranid, custbody_tmt_invoice_number: o.oldInv };
-  ue.afterSubmit({ type: o.type || 'create', UserEventType: { CREATE: 'create', EDIT: 'edit' },
-    newRecord: { id: 3001, getValue: ({ fieldId }) => vals[fieldId] }, oldRecord: { getValue: ({ fieldId }) => oldVals[fieldId] } });
+  const xedit = o.type === 'xedit';
+  const newVals = xedit ? (o.changed || {}) : vals;   // an inline edit only carries the fields that changed
+  ue.afterSubmit({ type: o.type || 'create', UserEventType: { CREATE: 'create', EDIT: 'edit', XEDIT: 'xedit' },
+    newRecord: { id: 3001, getValue: ({ fieldId }) => newVals[fieldId], getFields: () => Object.keys(newVals) },
+    oldRecord: { getValue: ({ fieldId }) => oldVals[fieldId] } });
   return { attached, saved, logs, queries };
 }
 const TCI_DOCS = [
@@ -273,6 +277,20 @@ const TCI_DOCS = [
 {
   const r = billSave({ docs: TCI_DOCS.slice(0, 2), inv: 'F181019537:01', type: 'edit', oldInv: '' });
   check('invoice # added on an edit: attached', JSON.stringify(r.attached) === '[201]', r.attached);
+}
+{
+  // Invoice # (TMT) typed straight into the field on the bill's view page (inline edit).
+  const r = billSave({ docs: TCI_DOCS.slice(0, 2), type: 'xedit', changed: { custbody_tmt_invoice_number: 'F181019537:01' }, oldInv: '' });
+  check('inline edit of Invoice # (TMT): attached', JSON.stringify(r.attached) === '[201]', r.attached);
+  check('...with the bill\'s PO # read from the bill', /^NTSINV\|MATCHED\|ORDER=EPO-00020713\|INV=F181019537:01\|/.test(r.saved[201] || ''), r.saved[201]);
+}
+{
+  const r = billSave({ docs: TCI_DOCS.slice(0, 2), type: 'xedit', changed: { memo: 'x' }, oldInv: 'F181019537:01' });
+  check('inline edit of another field: nothing to do', r.attached.length === 0);
+}
+{
+  const r = billSave({ docs: TCI_DOCS.slice(0, 2), inv: 'F181019999:01' });
+  check('no PDF waiting for that invoice #: says so in the debug log', r.attached.length === 0 && r.logs.some(l => l.title === 'vendor doc invoice check'));
 }
 {
   const r = billSave({ docs: TCI_DOCS.slice(0, 2), inv: 'F181019537:01', otherBills: [{ id: 3002, inv: 'F181019537:01' }] });
