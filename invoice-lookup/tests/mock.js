@@ -10,6 +10,7 @@ const nodeCrypto = require('crypto');
 function makeEnv(opts) {
   opts = opts || {};
   const logs = [];
+  const st = { decorateQueries: [], matchQueries: [] };
   const queries = [];
   const created = [];      // files created { id, name, contents, description, folder }
   const attached = [];     // { file, bill }
@@ -25,11 +26,13 @@ function makeEnv(opts) {
     { id: 2508, tranid: 'EPO-00012345', date: '11/01/2026', amount: '-125.00', status: 'Open', vendorid: 'ACME', vendorname: 'Acme Parts', unit: '', category: 1, sub: 1, entity: 10 },
     { id: 2509, tranid: 'EPO-00012346', date: '11/02/2026', amount: '-80.00', status: 'Open', vendorid: 'ACME', vendorname: 'Acme Parts', unit: '2222', category: 1, sub: 1, entity: 10 }
   ].concat(opts.extraBills || []);
+  bills.forEach(b => { if (b.inv === undefined) b.inv = 'INV-' + b.id; if (b.ro === undefined) b.ro = 'RO-' + b.id; });
   const vendors = opts.vendors || [
     { id: 10, entityid: 'ACME', companyname: 'Acme Parts', category: 1, subsidiary: 1, shared: [2] },
     { id: 11, entityid: 'TMTCO', companyname: 'TMT Company', category: 2, subsidiary: 1, shared: [] },
     { id: 12, entityid: 'WESTCO', companyname: 'West Company', category: 1, subsidiary: 3, shared: [] },
-    { id: 13, entityid: 'SHARED', companyname: 'Shared Supply', category: 1, subsidiary: 3, shared: [1] }
+    { id: 13, entityid: 'SHARED', companyname: 'Shared Supply', category: 1, subsidiary: 3, shared: [1] },
+    { id: 14, entityid: 'TRUCEN', companyname: 'Truck Centers, Inc.', category: 2, subsidiary: 1, shared: [] }
   ];
   /** The access limit at the end of the params (scopeSql always appends last). */
   function tail(q, params) {
@@ -49,7 +52,7 @@ function makeEnv(opts) {
     const like = params.find(x => typeof x === 'string' && /^%.*%$/.test(x));
     if (!like) return true;
     const t = like.slice(1, -1);
-    return [b.tranid, b.unit, 'INV-' + b.id].some(v => String(v || '').toUpperCase().indexOf(t) >= 0);
+    return [b.tranid, b.unit, b.inv, b.ro].some(v => String(v || '').toUpperCase().indexOf(t) >= 0);
   }
   function inScope(b, t) {
     if (t.none) return false;
@@ -66,7 +69,16 @@ function makeEnv(opts) {
       let rows = [];
       if (/FROM vendorcategory WHERE externalid = \?/.test(q)) rows = ({ AP: [{ id: 1 }], TMT: [{ id: 2 }] })[params[0]] || [];
       else if (/FROM vendorcategory WHERE name = \?/.test(q)) rows = [];
-      else if (/SELECT t\.custbody_unit AS u FROM transaction t WHERE ROWNUM/.test(q)) rows = [];
+      else if (/^SELECT t\.(custbody_\w+) AS u FROM transaction t WHERE ROWNUM/.test(q)) {
+        // custom field probe: fields listed in opts.missingFields do not exist in this account
+        const f = /^SELECT t\.(custbody_\w+)/.exec(q)[1];
+        if ((opts.missingFields || []).indexOf(f) >= 0) throw Object.assign(new Error('Unknown identifier ' + f), { name: 'SSS_SEARCH_ERROR_OCCURRED' });
+        rows = [];
+      }
+      else if (/^SELECT id, category FROM vendor WHERE (externalid|entityid) = \?/.test(q)) {
+        const col = /WHERE (\w+) =/.exec(q)[1];
+        rows = vendors.filter(v => (col === 'entityid' ? v.entityid : v.externalid) === params[0]).map(v => ({ id: v.id, category: v.category }));
+      }
       else if (/SELECT COUNT\(\*\) AS n FROM file WHERE description LIKE/.test(q)) rows = [{ n: opts.pending || 2 }];
       else if (/FROM mediaitemfolder WHERE externalid = \?/.test(q)) rows = [{ id: 777 }];
       else if (/SELECT id FROM file WHERE folder = \? AND name = \?/.test(q)) rows = [];
@@ -90,16 +102,18 @@ function makeEnv(opts) {
       else if (/SELECT custbody_unit AS unit FROM transaction WHERE id = \?/.test(q)) {
         rows = bills.filter(b => b.id === params[0]).map(b => ({ unit: b.unit }));
       }
-      else if (/SELECT t.id, t.externalid, t.otherrefnum/.test(q)) {
-        rows = bills.filter(b => params.indexOf(b.id) >= 0).map(b => ({ id: b.id, externalid: '', otherrefnum: 'INV-' + b.id, unit: b.unit, vendorid: b.vendorid, vendorname: b.vendorname }));
+      else if (/^SELECT t\.id, .*FROM transaction t LEFT JOIN vendor v ON v\.id = t\.entity WHERE t\.id IN \(/.test(q)) {
+        st.decorateQueries.push(q);
+        rows = bills.filter(b => params.indexOf(b.id) >= 0).map(b => ({ id: b.id, invoice: b.inv, ro: b.ro, unit: b.unit, vendorid: b.vendorid, vendorname: b.vendorname }));
       }
       else if (/SELECT COUNT\(\*\) AS n FROM transaction t/.test(q)) {
         const t = tail(q, params), cats = groupCats(q, t);
         rows = [{ n: bills.filter(b => cats.indexOf(b.category) >= 0 && inScope(b, t) && termOk(b, params)).length }];
       }
       else if (/FROM \(SELECT x\.id AS id/.test(q)) {
+        st.matchQueries.push(q);
         const t = tail(q, params), cats = groupCats(q, t);
-        rows = bills.filter(b => cats.indexOf(b.category) >= 0 && inScope(b, t) && termOk(b, params)).map(b => ({ id: b.id, tranid: b.tranid, vendorid: b.vendorid, vendorname: b.vendorname, unit: b.unit }));
+        rows = bills.filter(b => cats.indexOf(b.category) >= 0 && inScope(b, t) && termOk(b, params)).map(b => ({ id: b.id, tranid: b.tranid, vendorid: b.vendorid, vendorname: b.vendorname, unit: b.unit, invoice: b.inv, ro: b.ro }));
       }
       else if (/FROM vendor/.test(q) && /companyname/.test(q)) {
         const vsr = /vendorsubsidiaryrelationship/.test(q);
@@ -250,7 +264,7 @@ function makeEnv(opts) {
     'N/cache': cache
   };
 
-  return { modules, logs, queries, created, attached, submitted, files, loadedFiles, authCookie, bills, vendors, cacheStore };
+  return { modules, logs, queries, created, attached, submitted, files, loadedFiles, authCookie, bills, vendors, cacheStore, st };
 }
 
 /** Loads the AMD script text with the env's fake modules. `patch` can rewrite the source first. */

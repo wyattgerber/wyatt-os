@@ -1,14 +1,14 @@
 /**
  * nts_vendor_doc_lookup_sl.js
  *
- * Type-ahead search by vendor name, vendor ID, Invoice # or Order #, then
+ * Type-ahead search by vendor name, vendor ID, Invoice # or PO #, then
  * view the matching invoices and the scanned document attached to each.
  *
  * Modes:
  *   <url>                              search page (type-ahead)
  *   <url>&mode=suggest&q=1pas          JSON suggestions (vendors + invoices)
  *   <url>&mode=vendors&q=1pas          JSON vendor-only suggestions (legacy)
- *   <url>&s=EPO-0001                   search results: matches vendor name/ID, order #, invoice #, unit #
+ *   <url>&s=EPO-0001                   search results: matches vendor name/ID, PO #, RO #, invoice #, unit #
  *   <url>&s=&from=2026-10-01&to=2026-10-31   every invoice in a date range (add &p=2 for page 2)
  *   any list also takes &sort=date|order|invoice|unit|amount|vendor|vendorid&dir=asc|desc
  *   any page takes &group=AP or &group=TMT: which vendors' invoices are shown (remembered per browser)
@@ -244,8 +244,8 @@ function (search, file, record, query, runtime, format, crypto, encode, log, url
     // ---------------------------------------------------------------------
     // INVOICE UPLOAD
     //
-    // People drop invoice PDFs on the Upload tab and label each with an order #.
-    // The PDF waits in the Queue tab until a vendor bill with that order # (its
+    // People drop invoice PDFs on the Upload tab and label each with a PO #.
+    // The PDF waits in the Queue tab until a vendor bill with that PO # (its
     // Reference No.) exists, then it is attached to that bill and leaves the
     // queue. nts_vendor_doc_match_ue.js does the attaching when a bill is saved;
     // opening the Queue tab also attaches anything whose bill already exists.
@@ -258,6 +258,13 @@ function (search, file, record, query, runtime, format, crypto, encode, log, url
     // DOC_MARK must stay identical to DOC_MARK in nts_vendor_doc_match_ue.js.
     // ---------------------------------------------------------------------
     var DOC_MARK = 'NTSINV|';
+
+    // TCI invoices emailed in (nts_tci_invoice_capture_ec.js, INV= on the waiting PDF) are from this
+    // vendor: found by External ID first ('' to skip that), then by its exact vendor ID. Someone with
+    // limited access (FLD_SUBS / FLD_GROUPS) sees a waiting TCI PDF when that vendor is in their access.
+    var TCI_VENDOR_EXTERNAL_ID = '';
+    var TCI_VENDOR_ENTITY_ID = 'TRUCEN';
+
 
     // Largest PDF accepted, in bytes. The file is sent to NetSuite in a web request,
     // which has its own size cap, so keep this modest.
@@ -284,20 +291,24 @@ function (search, file, record, query, runtime, format, crypto, encode, log, url
     // Max suggestions per group (vendors / invoices) in the type-ahead dropdown.
     var MAX_SUGGEST = 8;
 
-    // Bill fields searched when the user searches by "Invoice #" (or "All").
-    // "Order #" is always the bill's tranid (the Reference No. field on the
-    // bill form). These are SuiteQL column names on the transaction table:
-    //   externalid        External ID (source-system / migrated reference)
-    //   otherrefnum       PO/Check Number
-    // Both are also shown in the Invoice # column, in that order.
-    var REF_FIELDS = ['externalid', 'otherrefnum'];
+    // The numbers on a vendor bill that people search by (besides the vendor and unit #):
+    //   PO #       the bill's Reference No. (tranid); always there
+    //   Invoice #  the vendor's invoice number, which the TMT integration puts in "Invoice # (TMT)"
+    //   RO #       the TMT repair order number, in "RO Number (TMT)"
+    // Invoice # and RO # are custom body fields (Field IDs, used as SuiteQL columns). Like the
+    // Unit #, each is used only while it exists in this account (checked at the start of every
+    // request, answer remembered for UNIT_CACHE_TTL seconds). Set one to '' to turn it off.
+    // INVOICE_FIELD must match INVOICE_FIELD in nts_vendor_doc_match_ue.js and INVOICE_FIELDS in
+    // nts_tci_invoice_match_ss.js.
+    var INVOICE_FIELD = 'custbody_tmt_invoice_number';
+    var RO_FIELD = 'custbody_tmt_ro_number';
 
     // The bill's "Unit #" custom body field (its Field ID, as a SuiteQL column). The main
     // search box matches against it and every invoice table shows it in a Unit # column.
     // Set to '' to turn that off.
     var UNIT_FIELD = 'custbody_unit';
 
-    // Link each Order # to its vendor bill inside NetSuite?
+    // Link each PO # to its vendor bill inside NetSuite?
     //   'access' = only for signed-in people whose employee record has Give Access
     //              ticked (they can log in to NetSuite). Everyone else sees plain text,
     //              and the NetSuite address never appears in their page.
@@ -313,10 +324,12 @@ function (search, file, record, query, runtime, format, crypto, encode, log, url
     // searches, and a field created later is picked up without a redeploy. The answer is
     // remembered for a few minutes so ordinary page loads do not pay for the check.
     var UNIT_COL = '';
+    var INVOICE_COL = '';   // INVOICE_FIELD when it exists right now, otherwise ''
+    var RO_COL = '';        // RO_FIELD when it exists right now, otherwise ''
     var UNIT_CACHE_TTL = 300;
 
-    function unitFieldName() {
-        return /^custbody_[a-z0-9_]+$/i.test(UNIT_FIELD) ? UNIT_FIELD : '';
+    function customBodyField(f) {
+        return /^custbody_[a-z0-9_]+$/i.test(f || '') ? f : '';
     }
 
     function probeUnitField(f) {
@@ -328,8 +341,9 @@ function (search, file, record, query, runtime, format, crypto, encode, log, url
         }
     }
 
-    function resolveUnitColumn() {
-        var f = unitFieldName();
+    /** f when that custom body field exists in this account right now (cached), otherwise ''. */
+    function resolveColumn(field) {
+        var f = customBodyField(field);
         if (!f) return '';
         try {
             var c = cache.getCache({ name: 'NTS_VENDOR_DOC_UNIT', scope: cache.Scope.PRIVATE });
@@ -442,7 +456,7 @@ function (search, file, record, query, runtime, format, crypto, encode, log, url
     // A person limited to some subsidiaries or one group sees only those invoices everywhere:
     // search, type-ahead, vendor and invoice pages, both Missing tabs and their badges, document
     // links, uploads and attaches. To them, an invoice outside their access does not exist. Of the
-    // PDFs waiting for an invoice they see the ones they uploaded, plus any whose order # matches
+    // PDFs waiting for an invoice they see the ones they uploaded, plus any whose PO # matches
     // an invoice they can see.
     // The fields must exist in the account (like the two above): if they are missing, sign-in
     // says it is not available. Set a field ID to '' to switch that limit off for everyone.
@@ -475,6 +489,7 @@ function (search, file, record, query, runtime, format, crypto, encode, log, url
     var AUTH_SCOPE = null;        // { subs: [ids] or null (all), subNames, groupTokens } for the signed-in person
     var ALLOWED_GROUPS = null;    // group keys this person may see, worked out once per request
     var VENDOR_SUB_SIMPLE = false; // set when NetSuite refuses the vendor-subsidiary table; then the vendor's primary subsidiary is used
+    var TCI_VISIBLE = null;       // may this person see waiting TCI PDFs? worked out once per request
     var TAB = 'search';           // which tab the page being built belongs to
     var HAS_DROP = false;         // this page has invoice rows that accept a dropped PDF
     var HAS_UNIT = false;         // this page has unit # cells that can be edited
@@ -530,7 +545,7 @@ function (search, file, record, query, runtime, format, crypto, encode, log, url
 
     /** Which fields a search covers. Anything unrecognised means all. */
     function cleanBy(b) {
-        return ['vendor', 'po', 'invoice', 'unit'].indexOf(b) >= 0 ? b : 'all';
+        return ['vendor', 'po', 'ro', 'invoice', 'unit'].indexOf(b) >= 0 ? b : 'all';
     }
 
     function validIso(d) {
@@ -564,17 +579,19 @@ function (search, file, record, query, runtime, format, crypto, encode, log, url
     // and a click goes back to page 1.
     var SORT_KEY = '';      // the column the person clicked; empty means the list's own order
     var SORT_DIR = 'desc';
-    var SORT_KEYS = ['vendorid', 'vendor', 'date', 'order', 'invoice', 'unit', 'amount', 'file', 'by', 'uploaded', 'status'];
+    // ('order' is the PO # column; the key stays 'order' so saved links keep working.)
+    var SORT_KEYS = ['vendorid', 'vendor', 'date', 'order', 'ro', 'invoice', 'unit', 'amount', 'file', 'by', 'uploaded', 'status'];
     // A first click on these starts at the biggest / newest; everything else starts A to Z.
     var SORT_FIRST_DESC = { date: true, amount: true, uploaded: true, status: true };
 
     // Columns each list can sort by (a vendor page has one vendor, so no vendor columns; the
-    // Missing documents list comes from a NetSuite search that cannot sort by invoice #).
+    // Missing documents list comes from a NetSuite search).
     var SORT_VENDOR, SORT_RESULTS, SORT_MISSING, SORT_WAITING;
     function initSortKeys() {
-        SORT_VENDOR  = ['date', 'order', 'invoice'].concat(UNIT_COL ? ['unit'] : []).concat(['amount']);
-        SORT_RESULTS = ['vendorid', 'vendor', 'date', 'order', 'invoice'].concat(UNIT_COL ? ['unit'] : []).concat(['amount']);
-        SORT_MISSING = ['vendor', 'date', 'order'].concat(UNIT_COL ? ['unit'] : []).concat(['amount']);
+        var nums = ['order'].concat(RO_COL ? ['ro'] : []).concat(INVOICE_COL ? ['invoice'] : []).concat(UNIT_COL ? ['unit'] : []);
+        SORT_VENDOR  = ['date'].concat(nums, ['amount']);
+        SORT_RESULTS = ['vendorid', 'vendor', 'date'].concat(nums, ['amount']);
+        SORT_MISSING = ['vendor', 'date'].concat(nums, ['amount']);
         SORT_WAITING = ['order'].concat(UNIT_COL ? ['unit'] : []).concat(['file', 'by', 'uploaded', 'status']);
     }
     initSortKeys();
@@ -593,9 +610,10 @@ function (search, file, record, query, runtime, format, crypto, encode, log, url
     /** The SuiteQL expression a column sorts by ('' if it cannot). */
     function sqlSortExpr(key) {
         var map = { vendorid: 'v.entityid', vendor: 'v.companyname', date: 't.trandate', order: 't.tranid',
-                    invoice: 'NVL(t.externalid, t.otherrefnum)',
                     amount: 'ABS(t.foreigntotal)' };   // bills are stored as negatives; the page shows the positive amount
         if (key === 'unit' && UNIT_COL) return 't.' + UNIT_COL;
+        if (key === 'invoice' && INVOICE_COL) return 't.' + INVOICE_COL;
+        if (key === 'ro' && RO_COL) return 't.' + RO_COL;
         return map.hasOwnProperty(key) ? map[key] : '';
     }
 
@@ -860,7 +878,7 @@ position:sticky;top:0;z-index:2;box-shadow:inset 0 -2px 0 var(--border-strong)}
 .nb-table .nb-strong{color:var(--fg-1);font-weight:700}
 .nb-sub{display:block;color:var(--fg-2);font-size:13px}
 .nb-actions{margin-top:24px}
-/* Invoice tables: order #, dates, amounts and the like stay on one line. Only the vendor name
+/* Invoice tables: PO #, dates, amounts and the like stay on one line. Only the vendor name
    and the Document column may wrap. */
 .nb-bills td{white-space:nowrap;vertical-align:middle;padding-top:9px;padding-bottom:9px}
 .nb-tablebar{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 16px;margin:4px 0 8px;font-size:13px;line-height:1.45;font-weight:400;color:var(--fg-3)}
@@ -1041,7 +1059,7 @@ function problem(f){
 function review(row,f,pos,count){
   if(!window.NbPdf||!window.PDFV_CFG||!PDFV_CFG.auto)return Promise.resolve({file:f,notes:0});
   var order=row.getAttribute("data-order")||"";
-  return NbPdf.open({file:f,overline:"Attach to invoice",title:order?"Order # "+order:"Invoice",
+  return NbPdf.open({file:f,overline:"Attach to invoice",title:order?"PO # "+order:"Invoice",
     sub:f.name+(count>1?" ("+pos+" of "+count+")":""),okLabel:"Attach",cancelLabel:"Cancel",bake:true})
     .then(function(r){return r.action==="ok"?{file:r.file||f,notes:(r.marks||[]).length}:null;});
 }
@@ -1366,7 +1384,7 @@ function build(){
   d.innerHTML='<div class="nb-pdfhead">'
     +'<div class="nb-pdftitles"><div class="nb-overline" data-r="over"></div><div class="nb-pdftitle" id="nbPdfTitle" data-r="title"></div><div class="nb-pdfsub" data-r="sub"></div></div>'
     +'<div class="nb-pdffields" data-r="fields" hidden>'
-    +'<div class="nb-fieldbox" data-r="ordbox"><label class="nb-fl" for="nbPdfOrder">Order #</label><input class="nb-bare" id="nbPdfOrder" data-r="order" autocomplete="off" spellcheck="false" maxlength="40" placeholder="Order #"></div>'
+    +'<div class="nb-fieldbox" data-r="ordbox"><label class="nb-fl" for="nbPdfOrder">PO #</label><input class="nb-bare" id="nbPdfOrder" data-r="order" autocomplete="off" spellcheck="false" maxlength="40" placeholder="PO #"></div>'
     +'<div class="nb-fieldbox" data-r="unitbox"><label class="nb-fl" for="nbPdfUnit">Unit #</label><input class="nb-bare" id="nbPdfUnit" data-r="unit" autocomplete="off" spellcheck="false" maxlength="20" placeholder="Optional"></div>'
     +'</div>'
     +'<div class="nb-pdfnav" data-r="nav" hidden>'+btn("prev","","prev","Previous file")+'<span data-r="pos"></span>'+btn("next","","next","Next file")+'</div>'
@@ -2051,9 +2069,45 @@ window.NbPdf={open:open,bake:bake};
         return out;
     }
 
+    /** The TCI vendor { id, category }: External ID first, then vendor ID. Throws a readable error. */
+    function tciVendor() {
+        var tries = [];
+        if (TCI_VENDOR_EXTERNAL_ID) tries.push(['externalid', TCI_VENDOR_EXTERNAL_ID, 'External ID']);
+        if (TCI_VENDOR_ENTITY_ID) tries.push(['entityid', TCI_VENDOR_ENTITY_ID, 'vendor ID']);
+        for (var i = 0; i < tries.length; i++) {
+            var rows = query.runSuiteQL({
+                query: 'SELECT id, category FROM vendor WHERE ' + tries[i][0] + ' = ? ORDER BY id',
+                params: [tries[i][1]]
+            }).asMappedResults();
+            if (rows.length > 1) {
+                throw new Error('More than one vendor has the ' + tries[i][2] + ' "' + tries[i][1] + '" (TCI_VENDOR_EXTERNAL_ID / TCI_VENDOR_ENTITY_ID).');
+            }
+            if (rows.length === 1) return { id: Number(rows[0].id), category: Number(rows[0].category) };
+        }
+        throw new Error('Could not find the TCI vendor: looked for the External ID "' + TCI_VENDOR_EXTERNAL_ID
+            + '", then the vendor ID "' + TCI_VENDOR_ENTITY_ID + '" (TCI_VENDOR_EXTERNAL_ID / TCI_VENDOR_ENTITY_ID).');
+    }
+
+    /** May this person see TCI PDFs that are still waiting for their bill? (Their access covers the TCI vendor.) */
+    function tciVisible() {
+        if (TCI_VISIBLE !== null) return TCI_VISIBLE;
+        TCI_VISIBLE = true;
+        if (!scoped()) return TCI_VISIBLE;
+        try {
+            var v = tciVendor();
+            if (groupsLimited() && allowedGroupKeys().map(groupCategoryId).indexOf(v.category) < 0) TCI_VISIBLE = false;
+            else if (scopeSubs() && !visibleVendorIds([v.id])[v.id]) TCI_VISIBLE = false;
+        } catch (e) {
+            log.error({ title: 'tci vendor lookup failed', details: e.name + ': ' + e.message });
+            TCI_VISIBLE = false;
+        }
+        return TCI_VISIBLE;
+    }
+
     /**
-     * Uploaded PDFs (rows with order, by, bill) this person may see: their own, ones attached
-     * to an invoice they can see, and waiting ones whose order # matches an invoice they can see.
+     * Uploaded PDFs (rows with order, by, bill, inv) this person may see: their own, ones attached
+     * to an invoice they can see, waiting ones whose PO # matches an invoice they can see, and
+     * waiting TCI invoices (INV=) when the TCI vendor is in their access.
      */
     function filterDocs(rows) {
         if (!scoped()) return rows;
@@ -2061,11 +2115,12 @@ window.NbPdf={open:open,bake:bake};
         var others = rows.filter(function (r) { return r.by !== me; });
         var okBills = visibleBillIds(others.filter(function (r) { return r.bill; }).map(function (r) { return Number(r.bill); }));
         var seen = {}, orders = [];
-        others.forEach(function (r) { if (!r.bill && r.order && !seen[r.order]) { seen[r.order] = 1; orders.push(r.order); } });
+        others.forEach(function (r) { if (!r.bill && !r.inv && r.order && !seen[r.order]) { seen[r.order] = 1; orders.push(r.order); } });
         var byOrder = billsByOrder(orders);
         return rows.filter(function (r) {
             if (r.by === me) return true;
             if (r.bill) return !!okBills[Number(r.bill)];
+            if (r.inv) return tciVisible();
             return (byOrder[r.order] || []).length > 0;
         });
     }
@@ -2207,6 +2262,7 @@ function draw(){
         +'<span class="vnm">PDF waiting - '+esc(it.n)+'</span></div>';
     }else if(it.k==="b"){
       html+='<div class="'+cls+'" data-i="'+i+'"><span class="vid">'+esc(it.t)+'</span>'
+        +(it.ro?'<span class="vnm">RO '+esc(it.ro)+'</span>':'')
         +(it.r?'<span class="vnm">Inv '+esc(it.r)+'</span>':'')
         +(it.u?'<span class="vnm">Unit '+esc(it.u)+'</span>':'')
         +'<span class="vnm">'+esc(it.e)+(it.n?' - '+esc(it.n):'')+'</span></div>';
@@ -2274,7 +2330,7 @@ document.addEventListener("click",function(ev){
         return '<div class="nb-search">'
              + '<div class="nb-searchrow">'
              + '<div id="wrap" class="nb-fieldbox">'
-             + '<label class="nb-fl" for="vq">Vendor, invoice #, order # or unit #</label>'
+             + '<label class="nb-fl" for="vq">Vendor, PO #, RO #, invoice # or unit #</label>'
              + '<input class="nb-bare" type="text" id="vq" autocomplete="off" spellcheck="false" '
              + 'placeholder="Start typing a name or number" '
              + 'value="' + esc(term || '') + '"' + (opts.focus ? ' autofocus' : '') + '>'
@@ -2683,15 +2739,14 @@ document.addEventListener("click",function(ev){
     function billMatch(by, op) {
         var cols = [];
         if (by === 'all' || by === 'po') cols.push('t.tranid');
+        if (RO_COL && (by === 'all' || by === 'ro')) cols.push('t.' + RO_COL);
+        if (INVOICE_COL && (by === 'all' || by === 'invoice')) cols.push('t.' + INVOICE_COL);
         if (UNIT_COL && (by === 'all' || by === 'unit')) cols.push('t.' + UNIT_COL);
-        if (by === 'all' || by === 'invoice') {
-            REF_FIELDS.forEach(function (f) { cols.push('t.' + f); });
-        }
         return cols.map(function (c) { return 'UPPER(' + c + ') ' + op + ' ?'; });
     }
 
     /**
-     * Vendor bills whose Order # and/or Invoice # contain the term, newest
+     * Vendor bills whose PO # and/or Invoice # contain the term, newest
      * first, with exact matches ahead of partial ones. Returns raw SuiteQL rows.
      */
     function matchBills(term, by, limit, offset, opts) {
@@ -2700,8 +2755,9 @@ document.addEventListener("click",function(ev){
         var cats = currentCategoryIds();
         var vendorSql = (opts.vendorId ? ' AND t.entity = ?' : '') + ' AND v.category IN (' + qmarks(cats.length) + ')';
         var scope = scopeSql('t', '');   // the groups in effect are already in v.category IN (...), all ones this person may see
-        var cols = 't.id AS id, t.tranid AS tranid, t.externalid AS externalid, t.otherrefnum AS otherrefnum, '
-                 + 't.trandate AS trandate, v.entityid AS vendorid, v.companyname AS vendorname'
+        var cols = 't.id AS id, t.tranid AS tranid, t.trandate AS trandate, v.entityid AS vendorid, v.companyname AS vendorname'
+                 + (INVOICE_COL ? ', t.' + INVOICE_COL + ' AS invoice' : '')
+                 + (RO_COL ? ', t.' + RO_COL + ' AS ro' : '')
                  + (UNIT_COL ? ', t.' + UNIT_COL + ' AS unit' : '');
         var from = 'FROM transaction t LEFT JOIN vendor v ON v.id = t.entity ';
         var params = [];
@@ -2735,7 +2791,9 @@ document.addEventListener("click",function(ev){
 
         // Paging: number the rows in the inner (sorted) order, keep one window.
         // Columns are named explicitly because SuiteQL rejects x.* here.
-        var names = ['id', 'tranid', 'externalid', 'otherrefnum', 'trandate', 'vendorid', 'vendorname'];
+        var names = ['id', 'tranid', 'trandate', 'vendorid', 'vendorname'];
+        if (INVOICE_COL) names.push('invoice');
+        if (RO_COL) names.push('ro');
         if (UNIT_COL) names.push('unit');
         var picked = names.map(function (n) { return 'x.' + n + ' AS ' + n; }).join(', ');
         return query.runSuiteQL({
@@ -2779,10 +2837,6 @@ document.addEventListener("click",function(ev){
         return rows.length ? Number(rows[0].n) || 0 : 0;
     }
 
-    /** First non-empty of externalid / otherrefnum, for display. */
-    function refOf(r) {
-        return r.externalid || r.otherrefnum || '';
-    }
 
     /** Mixed vendor + invoice suggestions for the type-ahead. */
     function suggestAll(term, by) {
@@ -2804,7 +2858,8 @@ document.addEventListener("click",function(ev){
                     k: 'b',
                     id: r.id,
                     t: r.tranid || '',
-                    r: refOf(r),
+                    r: r.invoice || '',
+                    ro: r.ro || '',
                     u: r.unit || '',
                     e: r.vendorid || '',
                     n: r.vendorname || ''
@@ -2845,6 +2900,7 @@ document.addEventListener("click",function(ev){
             status: r.getText('statusref'),
             files: [],
             ref: '',
+            ro: '',
             unit: '',
             vendorid: '',
             vendorname: ''
@@ -2858,6 +2914,8 @@ document.addEventListener("click",function(ev){
     function billColumns(so) {
         var names = { vendor: 'entity', date: 'trandate', order: 'tranid', amount: 'amount' };
         if (UNIT_COL) names.unit = UNIT_COL;
+        if (INVOICE_COL) names.invoice = INVOICE_COL;
+        if (RO_COL) names.ro = RO_COL;
         var name = (so && names.hasOwnProperty(so.key)) ? names[so.key] : '';
         var dir = (so && so.dir === 'asc') ? search.Sort.ASC : search.Sort.DESC;
 
@@ -2869,7 +2927,7 @@ document.addEventListener("click",function(ev){
     }
 
     /**
-     * Adds the reference number, NetSuite transaction number and vendor to each
+     * Adds the invoice #, RO #, unit # and vendor to each
      * bill (one SuiteQL call for the whole set), then attaches documents.
      */
     function decorateBills(bills, skipFiles) {
@@ -2879,7 +2937,9 @@ document.addEventListener("click",function(ev){
             var ids = bills.map(function (b) { return Number(b.id); });
             var marks = ids.map(function () { return '?'; }).join(',');
             var rows = query.runSuiteQL({
-                query: 'SELECT t.id, t.externalid, t.otherrefnum, '
+                query: 'SELECT t.id, '
+                     + (INVOICE_COL ? 't.' + INVOICE_COL + ' AS invoice, ' : '')
+                     + (RO_COL ? 't.' + RO_COL + ' AS ro, ' : '')
                      + (UNIT_COL ? 't.' + UNIT_COL + ' AS unit, ' : '')
                      + 'v.entityid AS vendorid, v.companyname AS vendorname '
                      + 'FROM transaction t LEFT JOIN vendor v ON v.id = t.entity '
@@ -2893,7 +2953,8 @@ document.addEventListener("click",function(ev){
             bills.forEach(function (b) {
                 var r = byId[String(b.id)];
                 if (!r) return;
-                b.ref = refOf(r);
+                b.ref = r.invoice || '';
+                b.ro = r.ro || '';
                 b.unit = r.unit || '';
                 b.vendorid = r.vendorid || '';
                 b.vendorname = r.vendorname || '';
@@ -3108,7 +3169,7 @@ document.addEventListener("click",function(ev){
         return stem + ' ' + new Date().getTime() + '.pdf';
     }
 
-    /** Vendor bills by order # (their Reference No.): { 'EPO-1': [{id, tranid, vendorid}] }. */
+    /** Vendor bills by PO # (their Reference No.): { 'EPO-1': [{id, tranid, vendorid}] }. */
     function billsByOrder(orders) {
         var map = {};
         if (!orders.length) return map;
@@ -3203,12 +3264,12 @@ document.addEventListener("click",function(ev){
         }).asMappedResults().map(function (r) {
             var d = parseDoc(r.description) || {};
             return { id: Number(r.id), name: r.name, order: d.order || '', unit: d.unit || '', by: d.by || '',
-                     bill: d.bill || '', at: d.at || '', created: r.createddate, age: r.age };
+                     bill: d.bill || '', at: d.at || '', inv: d.inv || '', created: r.createddate, age: r.age };
         }).filter(function (r) { return r.order; });
     }
 
     /**
-     * PDFs still waiting for their invoice whose order #, unit # or file name contains the
+     * PDFs still waiting for their invoice whose PO #, unit # or file name contains the
      * term. Read-only, for the search page and its dropdown.
      */
     function searchWaiting(term, limit) {
@@ -3225,7 +3286,7 @@ document.addEventListener("click",function(ev){
         }).asMappedResults().map(function (r) {
             var d = parseDoc(r.description) || {};
             return { id: Number(r.id), name: r.name || '', order: d.order || '', unit: d.unit || '',
-                     by: d.by || '', created: r.createddate };
+                     by: d.by || '', inv: d.inv || '', created: r.createddate };
         }).filter(function (r) {
             // the description also holds labels like ORDER= and PENDING, so confirm the hit is real
             return r.order && (r.order.indexOf(up) >= 0 || r.unit.toUpperCase().indexOf(up) >= 0
@@ -3249,7 +3310,7 @@ document.addEventListener("click",function(ev){
 
     /**
      * The waiting list. Any PDF whose bill has already arrived (exactly one bill with
-     * that order #) is attached on the spot, up to SWEEP_MAX per visit, so the queue
+     * that PO #) is attached on the spot, up to SWEEP_MAX per visit, so the queue
      * is right even if the bill-save script missed one.
      */
     function loadQueue() {
@@ -3261,7 +3322,8 @@ document.addEventListener("click",function(ev){
         var swept = 0, left = [];
         rows.forEach(function (r) {
             var m = bills[r.order] || [];
-            if (m.length === 1 && swept < SWEEP_MAX) {
+            // TCI invoice PDFs (INV=) are matched by invoice #, by nts_vendor_doc_match_ue.js / nts_tci_invoice_match_ss.js.
+            if (m.length === 1 && swept < SWEEP_MAX && !r.inv) {
                 try {
                     attachDoc(r.id, m[0].id, r.order, r.by, r.unit);
                     swept++;
@@ -3288,13 +3350,13 @@ document.addEventListener("click",function(ev){
             return 'Attached to invoice ' + (bills[0].vendorid ? bills[0].vendorid + ' ' : '') + bills[0].tranid + '.';
         }
         if (bills.length > 1) {
-            return 'More than one invoice uses this order #, so it is waiting for review in Missing Invoices.';
+            return 'More than one invoice uses this PO #, so it is waiting for review in Missing Invoices.';
         }
-        return 'Waiting for an invoice with this order #.'
+        return 'Waiting for an invoice with this PO #.'
              + (unit ? ' Unit # ' + unit + ' will be added when the invoice arrives, if it has none.' : '');
     }
 
-    /** POST mode=upload: one PDF (base64) with its order #. */
+    /** POST mode=upload: one PDF (base64) with its PO #. */
     function handleUpload(req, res) {
         if (req.method !== 'POST') return jsonOut(res, { ok: false, error: 'Use the Upload tab to send files.' });
         if (!canUpload()) return jsonOut(res, { ok: false, error: 'You do not have access to upload invoices.' });
@@ -3302,7 +3364,7 @@ document.addEventListener("click",function(ev){
         try {
             var order = normOrder(req.parameters.order);
             if (!validOrder(order)) {
-                return jsonOut(res, { ok: false, error: 'Enter an order # with 2 to 40 letters, numbers, dashes or slashes.' });
+                return jsonOut(res, { ok: false, error: 'Enter a PO # with 2 to 40 letters, numbers, dashes or slashes.' });
             }
 
             var unit = UNIT_COL ? normOrder(req.parameters.unit) : '';
@@ -3331,7 +3393,7 @@ document.addEventListener("click",function(ev){
 
             log.audit({
                 title: 'invoice uploaded',
-                details: AUTH_USER + ' uploaded file ' + fileId + ' for order # ' + order
+                details: AUTH_USER + ' uploaded file ' + fileId + ' for PO # ' + order
                        + (unit ? ' (unit # ' + unit + ')' : '') + (req.parameters.notes === '1' ? ' with notes added' : '')
                        + ' from ' + req.clientIpAddress
             });
@@ -3360,7 +3422,7 @@ document.addEventListener("click",function(ev){
 
     /**
      * POST mode=attach: a PDF dropped on one invoice row. The invoice is known, so nothing
-     * is typed: the PDF is saved with the invoice's order # and attached straight away. If
+     * is typed: the PDF is saved with the invoice's PO # and attached straight away. If
      * the attach fails the PDF stays in the queue, where it attaches itself later.
      */
     function handleAttach(req, res) {
@@ -3383,7 +3445,7 @@ document.addEventListener("click",function(ev){
                 return jsonOut(res, { ok: false, error: 'That PDF is over ' + Math.round(MAX_UPLOAD_BYTES / 1048576) + ' MB.' });
             }
 
-            // The description is pipe-separated, so keep | and = out of the order #.
+            // The description is pipe-separated, so keep | and = out of the PO #.
             var order = (normOrder(bill.tranid).replace(/[|=]/g, '-').substring(0, 40)) || ('BILL-' + billId);
 
             var folderId = ensurePendingFolder();
@@ -3406,7 +3468,7 @@ document.addEventListener("click",function(ev){
 
             log.audit({
                 title: 'invoice attached by drop',
-                details: AUTH_USER + ' attached file ' + fileId + ' to bill ' + bill.id + ' (order # ' + order + ')'
+                details: AUTH_USER + ' attached file ' + fileId + ' to bill ' + bill.id + ' (PO # ' + order + ')'
                        + (req.parameters.notes === '1' ? ' with notes added' : '') + ' from ' + req.clientIpAddress
             });
             jsonOut(res, { ok: true, fileId: fileId, name: name });
@@ -3453,7 +3515,7 @@ document.addEventListener("click",function(ev){
 
             log.audit({
                 title: 'unit # changed',
-                details: AUTH_USER + ' changed unit # on bill ' + row.id + ' (order # ' + row.tranid + ') from "'
+                details: AUTH_USER + ' changed unit # on bill ' + row.id + ' (PO # ' + row.tranid + ') from "'
                        + current + '" to "' + unit + '" from ' + req.clientIpAddress
             });
             jsonOut(res, { ok: true, unit: unit, changed: true });
@@ -3463,7 +3525,7 @@ document.addEventListener("click",function(ev){
         }
     }
 
-    /** POST mode=queueedit: fix the order # on a waiting PDF. */
+    /** POST mode=queueedit: fix the PO # on a waiting PDF. */
     function handleQueueEdit(req, res) {
         if (req.method !== 'POST') return jsonOut(res, { ok: false, error: 'Use the Missing Invoices tab to make changes.' });
         if (!canUpload()) return jsonOut(res, { ok: false, error: 'You do not have access to change this list.' });
@@ -3475,7 +3537,7 @@ document.addEventListener("click",function(ev){
             }
             var order = normOrder(req.parameters.order);
             if (!validOrder(order)) {
-                return jsonOut(res, { ok: false, error: 'Enter an order # with 2 to 40 letters, numbers, dashes or slashes.' });
+                return jsonOut(res, { ok: false, error: 'Enter a PO # with 2 to 40 letters, numbers, dashes or slashes.' });
             }
 
             // Unit #: change it only when the request carries one (an empty value clears it).
@@ -3512,7 +3574,7 @@ document.addEventListener("click",function(ev){
             jsonOut(res, out);
         } catch (e) {
             log.error({ title: 'queue edit failed', details: e.name + ': ' + e.message });
-            jsonOut(res, { ok: false, error: 'We could not change that order #. Try again.' });
+            jsonOut(res, { ok: false, error: 'We could not change that PO #. Try again.' });
         }
     }
 
@@ -3529,7 +3591,7 @@ document.addEventListener("click",function(ev){
             file.delete({ id: d.id });
             log.audit({
                 title: 'queue PDF removed',
-                details: AUTH_USER + ' removed file ' + d.id + ' (order # ' + d.order + ')'
+                details: AUTH_USER + ' removed file ' + d.id + ' (PO # ' + d.order + ')'
             });
             jsonOut(res, { ok: true });
         } catch (e) {
@@ -3624,7 +3686,7 @@ document.addEventListener("click",function(ev){
     }
 
     function billsTable(bills, showVendor, paging, sortCtx) {
-        var links = nsLinksOn();   // Order # links into NetSuite only for people who can open it
+        var links = nsLinksOn();   // PO # links into NetSuite only for people who can open it
         var drop = canUpload();    // people who can upload may drop a PDF on an invoice that has none
         var anyDrop = false;
         var canUnit = !!UNIT_COL && canUpload();   // ...and change an invoice's unit #
@@ -3633,7 +3695,8 @@ document.addEventListener("click",function(ev){
         function th(label, key, cls) { return sortHeader(label, key, sortCtx, cls); }
         var h = '<div class="nb-scroll"><table class="nb-table nb-bills"><thead><tr>'
               + th('Vendor ID', 'vendorid') + (showVendor ? th('Vendor', 'vendor') : '')
-              + th('Date', 'date') + th('Order #', 'order') + th('Invoice #', 'invoice') + (UNIT_COL ? th('Unit #', 'unit') : '')
+              + th('Date', 'date') + th('PO #', 'order') + (RO_COL ? th('RO #', 'ro') : '') + (INVOICE_COL ? th('Invoice #', 'invoice') : '')
+              + (UNIT_COL ? th('Unit #', 'unit') : '')
               + th('Amount', 'amount', 'nb-num')
               + '<th>Status</th><th>Document</th></tr></thead><tbody>';
 
@@ -3666,7 +3729,8 @@ document.addEventListener("click",function(ev){
                     ? '<a href="' + esc(billUrl(b.id)) + '" target="_blank" rel="noopener noreferrer" title="Open in NetSuite">'
                       + esc(b.tranid) + '</a>'
                     : esc(b.tranid)) + '</td>'
-               + '<td>' + (b.ref ? esc(b.ref) : '&mdash;') + '</td>'
+               + (RO_COL ? '<td>' + (b.ro ? esc(b.ro) : '&mdash;') + '</td>' : '')
+               + (INVOICE_COL ? '<td>' + (b.ref ? esc(b.ref) : '&mdash;') + '</td>' : '')
                + unitCell(b, canUnit, function () { anyUnit = true; })
                + '<td class="nb-num">' + esc(money(b.amount)) + '</td>'
                + '<td>' + esc(b.status) + '</td>'
@@ -3689,7 +3753,7 @@ document.addEventListener("click",function(ev){
     function waitingTable(waiting) {
         var h = '<h2 class="nb-headline nb-h5 nb-sechead">Waiting for an invoice</h2>'
               + '<div class="nb-scroll"><table class="nb-table"><thead><tr>'
-              + '<th>Order #</th>' + (UNIT_COL ? '<th>Unit #</th>' : '')
+              + '<th>PO #</th>' + (UNIT_COL ? '<th>Unit #</th>' : '')
               + '<th>File</th><th>Uploaded date</th><th>Status</th></tr></thead><tbody>';
         waiting.forEach(function (r) {
             h += '<tr><td class="nb-strong">' + esc(r.order) + '</td>'
@@ -3779,7 +3843,7 @@ document.addEventListener("click",function(ev){
     function renderBill(bill) {
         var h = searchBox(bill.tranid)
               + (bill.vendorid ? '<div class="nb-overline">' + esc(bill.vendorid) + '</div>' : '')
-              + '<h1 class="nb-headline nb-h2">Order # <span class="nb-keep">' + esc(bill.tranid) + '</span></h1>'
+              + '<h1 class="nb-headline nb-h2">PO # <span class="nb-keep">' + esc(bill.tranid) + '</span></h1>'
               + billsTable([bill], true)
               + (bill.vendorid
                   ? '<div class="nb-actions"><a class="nb-btn nb-btn--secondary" href="' + esc(self())
@@ -3883,7 +3947,7 @@ document.addEventListener("click",function(ev){
     /**
      * One page of vendor bills that have no document attached: { bills, total }.
      * NetSuite finds them with the transaction search's file join ("file internal id is
-     * none"). The optional term narrows it to bills matching a vendor, order #, invoice # or
+     * none"). The optional term narrows it to bills matching a vendor, PO #, invoice # or
      * unit #; those matches come from SuiteQL, and the search then keeps the ones with no file.
      */
     function findMissing(term) {
@@ -3982,7 +4046,7 @@ function refresh(){
   clr.hidden=!rows.length||busy;
   if(finished||busy)return;
   var g=rows.some(function(r){return r.guessed&&editable(r);});
-  sum.textContent=!c.ready?"":c.missing?"Add an order # to every file to continue.":c.badUnit?"Check the unit #. Use up to 20 letters, numbers, dashes or slashes.":g?"We guessed some order #s from the file names. Check each one before you upload.":"";
+  sum.textContent=!c.ready?"":c.missing?"Add a PO # to every file to continue.":c.badUnit?"Check the unit #. Use up to 20 letters, numbers, dashes or slashes.":g?"We guessed some PO #s from the file names. Check each one before you upload.":"";
 }
 function stateHtml(r){
   if(r.state==="uploading")return "Uploading...";
@@ -3992,12 +4056,12 @@ function stateHtml(r){
 }
 function draw(){
   if(!rows.length){list.innerHTML="";refresh();return;}
-  var h='<div class="nb-scroll"><table class="nb-table"><thead><tr><th>File</th><th>Size</th><th>Order #</th>'+(UNITS?'<th>Unit #</th>':'')+'<th>Status</th><th></th></tr></thead><tbody>';
+  var h='<div class="nb-scroll"><table class="nb-table"><thead><tr><th>File</th><th>Size</th><th>PO #</th>'+(UNITS?'<th>Unit #</th>':'')+'<th>Status</th><th></th></tr></thead><tbody>';
   rows.forEach(function(r,i){
     var notes=r.marks.length?'<span class="nb-notecount">'+r.marks.length+(r.marks.length===1?" note":" notes")+' added</span>':"";
     var name=canView(r)?'<button type="button" class="nb-linkbtn vw" data-i="'+i+'" title="View and add notes">'+esc(r.file.name)+'</button>':esc(r.file.name);
     h+='<tr><td class="nb-strong">'+name+notes+'</td><td>'+fmt(r.file.size)+'</td><td>'
-      +(editable(r)?'<input class="nb-input nb-input--sm ord" data-i="'+i+'" value="'+esc(r.order)+'" placeholder="Order #" aria-label="Order # for '+esc(r.file.name)+'">':esc(r.order))
+      +(editable(r)?'<input class="nb-input nb-input--sm ord" data-i="'+i+'" value="'+esc(r.order)+'" placeholder="PO #" aria-label="PO # for '+esc(r.file.name)+'">':esc(r.order))
       +'</td>'+(UNITS?'<td>'+(editable(r)?'<input class="nb-input nb-input--sm unit" data-i="'+i+'" value="'+esc(r.unit)+'" placeholder="Optional" aria-label="Unit # for '+esc(r.file.name)+'">':esc(r.unit))+'</td>':'')
       +'<td id="st'+i+'">'+stateHtml(r)+'</td><td>'
       +(busy||r.state==="uploading"?"":(canView(r)?'<button type="button" class="nb-btn nb-btn--ghost vw" data-i="'+i+'">View</button>':"")
@@ -4115,7 +4179,7 @@ input.addEventListener("change",function(){add(input.files);input.value="";});
 draw();
 `;
 
-    /** Browser script for the Missing Invoices tab: change an order # or remove a waiting PDF. */
+    /** Browser script for the Missing Invoices tab: change a PO # or remove a waiting PDF. */
     var QUEUE_JS = `
 var qmsg=document.getElementById("qmsg");
 function esc(x){return String(x==null?"":x).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");}
@@ -4140,7 +4204,7 @@ document.addEventListener("click",function(e){
     var oc=document.getElementById("ord"+id),uc=document.getElementById("unit"+id),ac=document.getElementById("act"+id);
     if(!oc||!ac)return;
     oc.setAttribute("data-old",oc.innerHTML);ac.setAttribute("data-old",ac.innerHTML);
-    oc.innerHTML='<input class="nb-input nb-input--sm" id="ordin'+id+'" value="'+esc(b.getAttribute("data-order"))+'" aria-label="New order #">';
+    oc.innerHTML='<input class="nb-input nb-input--sm" id="ordin'+id+'" value="'+esc(b.getAttribute("data-order"))+'" aria-label="New PO #">';
     if(UNITS&&uc){uc.setAttribute("data-old",uc.innerHTML);uc.innerHTML='<input class="nb-input nb-input--sm" id="unitin'+id+'" value="'+esc(b.getAttribute("data-unit"))+'" placeholder="Optional" aria-label="New unit #">';}
     ac.innerHTML='<div class="nb-editrow"><button type="button" class="nb-btn nb-btn--secondary" data-act="save" data-id="'+id+'">Save</button>'
       +'<button type="button" class="nb-btn nb-btn--ghost" data-act="cancel" data-id="'+id+'">Cancel</button></div>';
@@ -4162,7 +4226,7 @@ document.addEventListener("click",function(e){
         HAS_PDFVIEW = true;
         var h = '<div class="nb-drop" id="drop">'
               + '<div class="nb-drop-title">Drop PDF invoices here</div>'
-              + (PREVIEW_ON_DROP ? '<div class="nb-help" style="margin:0">Each PDF opens so you can check it, fill in its order #, and add notes before you upload.</div>' : '')
+              + (PREVIEW_ON_DROP ? '<div class="nb-help" style="margin:0">Each PDF opens so you can check it, fill in its PO #, and add notes before you upload.</div>' : '')
               + '<div><button id="pick" class="nb-btn nb-btn--secondary" type="button">Choose files</button></div>'
               + '<input type="file" id="files" accept="application/pdf,.pdf" multiple hidden>'
               + '</div>'
@@ -4226,14 +4290,16 @@ document.addEventListener("click",function(e){
             var qCtx = { base: self() + '&tab=queue', allowed: SORT_WAITING, active: sortFor(SORT_WAITING) || { key: 'uploaded', dir: 'asc' } };
             function qth(label, key) { return sortHeader(label, key, qCtx); }
             h += '<div class="nb-scroll"><table class="nb-table"><thead><tr>'
-               + qth('Order #', 'order') + (UNIT_COL ? qth('Unit #', 'unit') : '') + qth('File', 'file') + qth('Uploaded by', 'by')
+               + qth('PO #', 'order') + (UNIT_COL ? qth('Unit #', 'unit') : '') + qth('File', 'file') + qth('Uploaded by', 'by')
                + qth('Uploaded date', 'uploaded') + qth('Status', 'status') + '<th></th>'
                + '</tr></thead><tbody>';
             sortWaiting(q.pending, sortFor(SORT_WAITING)).forEach(function (r) {
                 var status = r.billCount > 1
-                    ? 'Needs review. ' + r.billCount + ' invoices use this order #.'
-                    : r.billCount === 1 ? 'Invoice found. Reload this page to attach it.'
+                    ? 'Needs review. ' + r.billCount + ' invoices use this PO #.'
+                    : r.billCount === 1 && !r.inv ? 'Invoice found. Reload this page to attach it.'
                     : waitingText(r.age);
+                // TCI invoices are matched by their invoice # when TMT sends the bill.
+                if (r.inv) status = status.replace(/\.$/, '') + '. TCI invoice ' + r.inv + ': attaches when TMT sends the bill.';
                 h += '<tr><td class="nb-strong" id="ord' + r.id + '">' + esc(r.order) + '</td>'
                    + (UNIT_COL ? '<td id="unit' + r.id + '">' + (r.unit ? esc(r.unit) : '&mdash;') + '</td>' : '')
                    + '<td><a target="_blank" rel="noopener" href="' + esc(self()) + '&mode=file&id=' + r.id + '">' + esc(r.name) + '</a></td>'
@@ -4263,6 +4329,7 @@ document.addEventListener("click",function(e){
         AUTH_SCOPE = null;
         ALLOWED_GROUPS = null;
         VENDOR_SUB_SIMPLE = false;
+        TCI_VISIBLE = null;
         NS_HOST = null;
         MISSING_COUNT = null;
         SCAN_FOLDER_IDS = null;
@@ -4281,7 +4348,9 @@ document.addEventListener("click",function(e){
         FOLDER_ID = 0;
 
         // Is the Unit # field in this account? (See UNIT_COL above.)
-        UNIT_COL = resolveUnitColumn();
+        UNIT_COL = resolveColumn(UNIT_FIELD);
+        INVOICE_COL = resolveColumn(INVOICE_FIELD);
+        RO_COL = resolveColumn(RO_FIELD);
         initSortKeys();
 
         // --- brand fonts ---
@@ -4752,7 +4821,7 @@ document.addEventListener("click",function(e){
 
         if (!vendorHits.length && !billHits.length && !waitingHits.length) {
             var otherLabels = GROUP === ALL_GROUPS_KEY ? [] : VENDOR_GROUPS.filter(function (g) { return g.key !== GROUP && allowedGroupKeys().indexOf(g.key) >= 0; }).map(function (g) { return g.label; });
-            res.write(searchPage('We could not find a vendor, invoice #, order # or unit # matching "'
+            res.write(searchPage('We could not find a vendor, PO #, RO #, invoice # or unit # matching "'
                                + term + '" in ' + groupLabel(GROUP) + ' invoices. Try fewer characters'
                                + (otherLabels.length ? ', or switch to ' + otherLabels.join(' or ') : '') + '.', term));
             return;
